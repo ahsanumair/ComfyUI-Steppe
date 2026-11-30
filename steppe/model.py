@@ -1,7 +1,8 @@
 """
 Steppe model files and the upscaler object: a safetensors file whose metadata names the latent space, the model
-kind (multi step flow or single step student) and the network configuration. Development checkpoints of the
-STDev research code (metadata keys `vae`, `architecture`, `model_config`) are read as well.
+kind (multi step flow or single step student) and the network configuration; latent translators also name their
+source latent space (`translation.py`). Development checkpoints of the STDev research code (metadata keys `vae`,
+`architecture`, `model_config`) are read as well.
 """
 
 import json
@@ -13,7 +14,7 @@ from safetensors import safe_open
 from safetensors.torch import load_file
 
 from . import catalog
-from .flux_transformer import FluxTransformerConfig, SteppeFluxTransformer
+from .flux_transformer import SteppeFluxTransformer, parse_config
 from .latent_spaces import LatentSpace, get_latent_space
 from .sampling import UpscalerNetwork, UpscaleSettings, upscale_latents
 from .wan_transformer import SteppeWanTransformer, WanTransformerConfig
@@ -29,6 +30,11 @@ DEVELOPMENT_ARCHITECTURES = {
     "FluxUpscalerTransformer": ("flux_2", KIND_FLOW),
     "FluxStudentTransformer": ("flux_2", KIND_SINGLE_STEP),
 }
+# STDev translator architecture name -> (source latent space = `vae`, target latent space, kind)
+DEVELOPMENT_TRANSLATORS = {
+    "H3TranslatorTransformer": ("h3_image", "flux_2", KIND_FLOW),
+    "H3StudentTransformer": ("h3_image", "flux_2", KIND_SINGLE_STEP),
+}
 DEFAULT_DEVELOPMENT_ARCHITECTURE = {"wan_2_1": "WanUpscalerTransformer"}
 # recommended (steps, shift) of the multi step flow models per latent space
 RECOMMENDED_SAMPLERS = {"wan_2_1": (20, 4.0), "flux_2": (30, 2.0)}
@@ -36,11 +42,21 @@ RECOMMENDED_SAMPLERS = {"wan_2_1": (20, 4.0), "flux_2": (30, 2.0)}
 
 @dataclass(frozen=True)
 class ModelInfo:
+    """
+    latent_space: latent space of the output (upscalers: also of the input).
+    source_latent_space: input latent space of translators; empty for upscalers.
+    """
+
     name: str
     latent_space: str
     kind: str
     version: str | None
     config: dict
+    source_latent_space: str = ""
+
+    @property
+    def is_translator(self) -> bool:
+        return bool(self.source_latent_space)
 
 
 def read_metadata(path: str) -> dict[str, str]:
@@ -61,10 +77,23 @@ def parse_model_info(path: str, metadata: dict[str, str]) -> ModelInfo | None:
             kind=metadata["steppe.kind"],
             version=metadata.get("steppe.version"),
             config=json.loads(metadata["steppe.model_config"]),
+            source_latent_space=metadata.get("steppe.source_latent_space", ""),
         )
     vae = metadata.get("vae")
     if "model_config" in metadata:
         architecture = metadata.get("architecture", DEFAULT_DEVELOPMENT_ARCHITECTURE.get(vae))
+        if architecture in DEVELOPMENT_TRANSLATORS:
+            source_latent_space, latent_space, kind = DEVELOPMENT_TRANSLATORS[architecture]
+            if vae != source_latent_space:
+                return None
+            return ModelInfo(
+                name=name,
+                latent_space=latent_space,
+                kind=kind,
+                version=None,
+                config=json.loads(metadata["model_config"]),
+                source_latent_space=source_latent_space,
+            )
         if architecture not in DEVELOPMENT_ARCHITECTURES:
             return None
         latent_space, kind = DEVELOPMENT_ARCHITECTURES[architecture]
@@ -84,7 +113,11 @@ def make_release_metadata(info: ModelInfo, title: str, description: str) -> dict
     """
     Metadata of a released model file: Steppe keys plus the common `modelspec` keys shown by model managers.
     """
-    return {
+    architecture = f"steppe-{info.latent_space.replace('_', '-')}/latent-upscaler"
+    if info.is_translator:
+        source = info.source_latent_space.replace("_", "-")
+        architecture = f"steppe-{source}-to-{info.latent_space.replace('_', '-')}/latent-translator"
+    metadata = {
         FORMAT_KEY: FORMAT_VERSION,
         "steppe.name": info.name,
         "steppe.latent_space": info.latent_space,
@@ -92,13 +125,16 @@ def make_release_metadata(info: ModelInfo, title: str, description: str) -> dict
         "steppe.version": info.version or "1.0",
         "steppe.model_config": json.dumps(info.config),
         "modelspec.sai_model_spec": "1.0.0",
-        "modelspec.architecture": f"steppe-{info.latent_space.replace('_', '-')}/latent-upscaler",
+        "modelspec.architecture": architecture,
         "modelspec.implementation": "https://github.com/TensorForger/ComfyUI-Steppe",
         "modelspec.title": title,
         "modelspec.description": description,
         "modelspec.author": "TensorForger",
         "modelspec.license": "MIT",
     }
+    if info.is_translator:
+        metadata["steppe.source_latent_space"] = info.source_latent_space
+    return metadata
 
 
 class SteppeUpscaler:
@@ -164,7 +200,7 @@ def build_model(info: ModelInfo) -> UpscalerNetwork:
     if info.latent_space == "wan_2_1":
         return SteppeWanTransformer(WanTransformerConfig(**info.config), guided=guided)
     if info.latent_space == "flux_2":
-        return SteppeFluxTransformer(FluxTransformerConfig(**info.config), guided=guided)
+        return SteppeFluxTransformer(parse_config(info.config), guided=guided)
     raise ValueError(f"no network for latent space '{info.latent_space}'")
 
 
@@ -176,6 +212,8 @@ def load_upscaler_file(path: str, dtype: torch.dtype = torch.bfloat16) -> Steppe
     info = parse_model_info(path, read_metadata(path))
     if info is None:
         raise ValueError(f"{path} is not a Steppe model file (no Steppe metadata)")
+    if info.is_translator:
+        raise ValueError(f"{path} is a Steppe latent translator, load it with load_translator / 'Load Steppe Translator'")
     model = build_model(info)
     model.load_state_dict(load_file(path))
     model = model.to(dtype).eval().requires_grad_(False)
@@ -189,23 +227,38 @@ def load_upscaler(name_or_path: str, directory: str | None = None, dtype: torch.
     """
     if os.path.isfile(name_or_path):
         return load_upscaler_file(name_or_path, dtype)
-    entry = catalog.CATALOG_BY_FILE_NAME.get(name_or_path) or catalog.CATALOG_BY_FILE_NAME.get(
-        f"{name_or_path}.safetensors"
-    )
-    if entry is None:
-        known = ", ".join(item.file_name for item in catalog.CATALOG)
-        raise FileNotFoundError(f"{name_or_path} is neither a file nor a released model ({known})")
-    if directory is None:
-        from huggingface_hub import hf_hub_download
-
-        path = hf_hub_download(repo_id=entry.repository, filename=entry.file_name)
-    else:
-        path = os.path.join(directory, entry.file_name)
-        if not os.path.isfile(path):
-            path = catalog.download_model(entry, directory)
+    entry = find_released(name_or_path, catalog.TASK_UPSCALE)
+    path = released_model_path(entry, directory)
     upscaler = load_upscaler_file(path, dtype)
     catalog.report_updates(entry.repository, entry.file_name, upscaler.info.version)
     return upscaler
+
+
+def find_released(name: str, task: str) -> catalog.CatalogEntry:
+    """
+    returns:
+        catalog entry of a released model of `task` by file name (with or without `.safetensors`)
+    """
+    entry = catalog.CATALOG_BY_FILE_NAME.get(name) or catalog.CATALOG_BY_FILE_NAME.get(f"{name}.safetensors")
+    if entry is None or entry.task != task:
+        known = ", ".join(item.file_name for item in catalog.CATALOG if item.task == task)
+        raise FileNotFoundError(f"{name} is neither a file nor a released model ({known})")
+    return entry
+
+
+def released_model_path(entry: catalog.CatalogEntry, directory: str | None) -> str:
+    """
+    returns:
+        local path of a released model, downloaded into `directory` (default: the huggingface_hub cache) if missing
+    """
+    if directory is None:
+        from huggingface_hub import hf_hub_download
+
+        return hf_hub_download(repo_id=entry.repository, filename=entry.file_name)
+    path = os.path.join(directory, entry.file_name)
+    if not os.path.isfile(path):
+        path = catalog.download_model(entry, directory)
+    return path
 
 
 __all__ = ["ModelInfo", "SteppeUpscaler", "load_upscaler", "load_upscaler_file", "make_release_metadata"]

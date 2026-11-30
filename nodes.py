@@ -3,8 +3,10 @@ ComfyUI nodes of Steppe generative latent upscalers. Models live in models/laten
 are listed even when missing and are downloaded from Hugging Face on first use.
 
 One loader lists the models of every supported VAE latent space (Wan 2.1, FLUX.2); the upscale nodes are shared
-and take their latent space from the loaded model. Compatibility rule for saved workflows: never remove, rename or
-reorder node inputs or released model names; new inputs only at the end, new models only appended.
+and take their latent space from the loaded model. Latent translators (VAE A latents -> VAE B latents of the same
+image, e.g. MiniMax-H3-Image -> FLUX.2) follow the same pattern: one translator loader, shared translate nodes that
+take the source and target latent spaces from the loaded model. Compatibility rule for saved workflows: never
+remove, rename or reorder node inputs or released model names; new inputs only at the end, new models only appended.
 """
 
 import logging
@@ -23,12 +25,15 @@ from .steppe.hff import compute_raw_immerkaer, quantile_normalize
 from .steppe.latent_spaces import LATENT_SPACES, LatentSpace
 from .steppe.model import SteppeUpscaler, load_upscaler_file, parse_model_info, read_metadata
 from .steppe.sampling import UpscaleSettings, count_model_passes, count_temporal_windows, target_size_of
+from .steppe.translation import SteppeTranslator, TranslateSettings, load_translator_file
+from .steppe.translation import count_model_passes as count_translator_passes
 
 logger = logging.getLogger("steppe")
 
 MODEL_FOLDER_NAME = "latent_upscale_models"
 CATEGORY = "Steppe"
 UPSCALER_TYPE = "STEPPE_UPSCALER"
+TRANSLATOR_TYPE = "STEPPE_TRANSLATOR"
 DTYPES = {"bfloat16": torch.bfloat16, "float32": torch.float32}
 BYTES_PER_TOKEN_FACTOR = 10
 CHUNK_BYTES_FACTOR = 6
@@ -47,6 +52,16 @@ GUIDANCE_TOOLTIP = (
 )
 STEPS_TOOLTIP = "Base models only (1-step models ignore it). 0 = recommended: 20 for Wan 2.1, 30 for FLUX.2."
 SHIFT_TOOLTIP = "Base models: sigma shift of the sampling schedule. 0 = recommended: 4 for Wan 2.1, 2 for FLUX.2."
+TRANSLATOR_HFF_TOOLTIP = (
+    "High frequency feature of the target image, [0...1]. -1 = no hff (default: the translators were trained and "
+    "benchmarked for it, the source latent already defines the detail)."
+)
+TRANSLATOR_GUIDANCE_TOOLTIP = (
+    "1-step models: distilled guidance (trained on 1-2), only acts with hff >= 0; 1 = off (default). "
+    "Base models: classifier free guidance between hff and negative hff; 1 = off (2x faster)."
+)
+TRANSLATOR_STEPS_TOOLTIP = "Base models only (1-step models ignore it). 0 = recommended: 30 for MiniMax-H3-Image -> FLUX.2."
+TRANSLATOR_SHIFT_TOOLTIP = "Base models: sigma shift of the sampling schedule. 0 = recommended: 2 for MiniMax-H3-Image -> FLUX.2."
 TEMPORAL_TOOLTIP = (
     "2x frame rate of videos: T -> 1 + 2 (T - 1) latent frames (4T - 3 -> 8T - 7 pixel frames). "
     "Ignored for images and by image-only models (FLUX.2)."
@@ -65,10 +80,11 @@ def model_directory() -> str:
     return folder_paths.get_folder_paths(MODEL_FOLDER_NAME)[0]
 
 
-def list_models() -> list[str]:
+def list_models(task: str = catalog.TASK_UPSCALE) -> list[str]:
     """
     returns:
-        released models (present or downloadable) first, then other local Steppe model files
+        released models of `task` (upscale / translate; present or downloadable) first, then other local Steppe
+        model files of that task
     """
     register_model_folder()
     local = []
@@ -77,11 +93,12 @@ def list_models() -> list[str]:
             continue
         try:
             path = folder_paths.get_full_path(MODEL_FOLDER_NAME, file_name)
-            if parse_model_info(path, read_metadata(path)) is not None:
-                local.append(file_name)
+            info = parse_model_info(path, read_metadata(path))
         except Exception:
             continue
-    return [entry.file_name for entry in catalog.CATALOG] + local
+        if info is not None and (catalog.TASK_TRANSLATE if info.is_translator else catalog.TASK_UPSCALE) == task:
+            local.append(file_name)
+    return [entry.file_name for entry in catalog.CATALOG if entry.task == task] + local
 
 
 def resolve_model_path(model_name: str) -> str:
@@ -95,6 +112,21 @@ def resolve_model_path(model_name: str) -> str:
     return catalog.download_model(entry, model_directory())
 
 
+def make_patcher(model: torch.nn.Module) -> comfy.model_patcher.ModelPatcher:
+    return comfy.model_patcher.ModelPatcher(
+        model,
+        load_device=comfy.model_management.get_torch_device(),
+        offload_device=comfy.model_management.unet_offload_device(),
+    )
+
+
+def load_to_gpu(patcher: comfy.model_patcher.ModelPatcher, memory_required: float) -> None:
+    try:
+        comfy.model_management.load_models_gpu([patcher], memory_required=memory_required, force_full_load=True)
+    except TypeError:
+        comfy.model_management.load_models_gpu([patcher], memory_required=memory_required)
+
+
 class SteppeModel:
     """
     Loaded upscaler plus the ComfyUI model patcher that moves it between devices under memory management.
@@ -102,11 +134,17 @@ class SteppeModel:
 
     def __init__(self, upscaler: SteppeUpscaler) -> None:
         self.upscaler = upscaler
-        self.patcher = comfy.model_patcher.ModelPatcher(
-            upscaler.model,
-            load_device=comfy.model_management.get_torch_device(),
-            offload_device=comfy.model_management.unet_offload_device(),
-        )
+        self.patcher = make_patcher(upscaler.model)
+
+
+class SteppeTranslatorModel:
+    """
+    Loaded latent translator plus its ComfyUI model patcher.
+    """
+
+    def __init__(self, translator: SteppeTranslator) -> None:
+        self.translator = translator
+        self.patcher = make_patcher(translator.model)
 
 
 def resolve_dtype(dtype_name: str) -> torch.dtype:
@@ -133,7 +171,9 @@ class SteppeLoadUpscaler:
 
     @classmethod
     def INPUT_TYPES(cls) -> dict:
-        descriptions = "; ".join(f"{entry.file_name}: {entry.description}" for entry in catalog.CATALOG)
+        descriptions = "; ".join(
+            f"{entry.file_name}: {entry.description}" for entry in catalog.CATALOG if entry.task == catalog.TASK_UPSCALE
+        )
         return {
             "required": {
                 "model_name": (list_models(), {"tooltip": f"Missing released models are downloaded. {descriptions}"}),
@@ -178,15 +218,34 @@ def matches_latent_space(samples: torch.Tensor, space: LatentSpace) -> bool:
     return samples.ndim == 4 or (samples.ndim == 5 and (space.video or samples.shape[2] == 1))
 
 
+def latent_hint(samples: torch.Tensor, expected: LatentSpace) -> str:
+    """
+    returns:
+        advice for a latent of another latent space than `expected`: matching upscalers or translators, "" if unknown
+    """
+    if samples.ndim not in (4, 5):
+        return ""
+    for other in LATENT_SPACES.values():
+        if other is expected or not matches_latent_space(samples, other):
+            continue
+        entries = [entry for entry in catalog.CATALOG if entry.task == catalog.TASK_UPSCALE and entry.latent_space == other.name]
+        if entries:
+            return f" This looks like a {other.display_name} latent: load a steppe_{other.name}_* upscaler instead."
+        translators = [entry for entry in catalog.CATALOG if entry.source_latent_space == other.name]
+        if translators:
+            targets = " / ".join(sorted({LATENT_SPACES[entry.latent_space].display_name for entry in translators}))
+            return (
+                f" This looks like a {other.display_name} latent: translate it to {targets} latents with "
+                f"'Steppe Translate Latent' first."
+            )
+    return ""
+
+
 def check_latent(upscaler: SteppeUpscaler, samples: torch.Tensor) -> None:
     space = upscaler.latent_space
     if samples.ndim in (4, 5) and matches_latent_space(samples, space):
         return
-    hint = ""
-    others = [other for other in LATENT_SPACES.values() if other is not space and matches_latent_space(samples, other)]
-    if others:
-        prefixes = " or ".join(f"steppe_{other.name}_*" for other in others)
-        hint = f" This looks like a {others[0].display_name} latent: load a {prefixes} model instead."
+    hint = latent_hint(samples, space)
     raise ValueError(
         f"{upscaler.info.name} upscales {space.display_name} latents ({space.channels} channels; "
         f"{space.compatible_models}), got shape {tuple(samples.shape)}.{hint}"
@@ -207,10 +266,7 @@ def run_upscale(model: SteppeModel, latent: dict, settings: UpscaleSettings) -> 
     settings = upscaler.resolve_settings(replace(settings, temporal=temporal))
     layout_shape = samples.shape if samples.ndim == 5 else (samples.shape[0], samples.shape[1], 1, *samples.shape[2:])
     memory_required = estimate_memory(upscaler, tuple(layout_shape), settings)
-    try:
-        comfy.model_management.load_models_gpu([model.patcher], memory_required=memory_required, force_full_load=True)
-    except TypeError:
-        comfy.model_management.load_models_gpu([model.patcher], memory_required=memory_required)
+    load_to_gpu(model.patcher, memory_required)
     device = model.patcher.load_device
     total = samples.shape[0] * count_temporal_windows(frames, settings) * count_model_passes(upscaler.model, settings)
     progress_bar = comfy.utils.ProgressBar(total)
@@ -369,15 +425,203 @@ class SteppeMeasureHFF:
         return (round(value, 3),)
 
 
+class SteppeLoadTranslator:
+    CATEGORY = CATEGORY
+    RETURN_TYPES = (TRANSLATOR_TYPE,)
+    RETURN_NAMES = ("translator",)
+    FUNCTION = "load"
+    DESCRIPTION = (
+        "Loads a Steppe latent translator: it turns the latents of one VAE into the latents of the same image for "
+        "another VAE, decoded directly by that VAE. steppe_h3_to_flux_2_*: MiniMax-H3-Image latents -> FLUX.2 "
+        "latents (decode with a FLUX.2 VAE, e.g. the FLUX.2 small decoder). Experimental. Released models are "
+        "downloaded from Hugging Face on first use."
+    )
+
+    @classmethod
+    def INPUT_TYPES(cls) -> dict:
+        descriptions = "; ".join(
+            f"{entry.file_name}: {entry.description}" for entry in catalog.CATALOG if entry.task == catalog.TASK_TRANSLATE
+        )
+        return {
+            "required": {
+                "model_name": (
+                    list_models(catalog.TASK_TRANSLATE),
+                    {"tooltip": f"Missing released models are downloaded. {descriptions}"},
+                ),
+                "dtype": (["auto", *DTYPES], {"default": "auto", "tooltip": "auto = bfloat16 where supported."}),
+            }
+        }
+
+    def load(self, model_name: str, dtype: str) -> tuple[SteppeTranslatorModel]:
+        path = resolve_model_path(model_name)
+        translator = load_translator_file(path, resolve_dtype(dtype))
+        entry = catalog.CATALOG_BY_FILE_NAME.get(model_name)
+        if entry is not None:
+            catalog.report_updates(entry.repository, entry.file_name, translator.info.version)
+        return (SteppeTranslatorModel(translator),)
+
+
+def estimate_translator_memory(translator: SteppeTranslator, samples_shape: tuple[int, ...]) -> float:
+    """
+    args:
+        samples_shape: (B, C, 1, h, w) of the source latents as handed over
+    returns:
+        rough peak activation memory in bytes of one sample
+    """
+    patch = translator.source_space.patch_size
+    scale = translator.source_space.spatial_compression // translator.target_space.spatial_compression
+    height, width = samples_shape[-2] * patch * scale, samples_shape[-1] * patch * scale
+    config = translator.model.config
+    element_size = torch.finfo(translator.model.dtype).bits // 8
+    tokens = height * width
+    chunk_tokens = max(tokens, 65536)
+    return element_size * (
+        BYTES_PER_TOKEN_FACTOR * tokens * config.width + CHUNK_BYTES_FACTOR * chunk_tokens * config.mlp_hidden
+    )
+
+
+def check_translator_latent(translator: SteppeTranslator, samples: torch.Tensor) -> None:
+    space = translator.source_space
+    if samples.ndim in (4, 5) and matches_latent_space(samples, space):
+        return
+    hint = ""
+    if samples.ndim in (4, 5) and matches_latent_space(samples, translator.target_space):
+        hint = f" This already is a {translator.target_space.display_name} latent: decode or upscale it directly."
+    raise ValueError(
+        f"{translator.info.name} translates {space.display_name} latents ({space.channels} channels, single image; "
+        f"{space.compatible_models}) to {translator.target_space.display_name} latents, got shape "
+        f"{tuple(samples.shape)}.{hint}"
+    )
+
+
+def run_translate(model: SteppeTranslatorModel, latent: dict, settings: TranslateSettings) -> tuple[dict]:
+    translator = model.translator
+    samples = latent["samples"]
+    check_translator_latent(translator, samples)
+    layout_shape = samples.shape if samples.ndim == 5 else (samples.shape[0], samples.shape[1], 1, *samples.shape[2:])
+    settings = translator.resolve_settings(settings)
+    load_to_gpu(model.patcher, estimate_translator_memory(translator, tuple(layout_shape)))
+    progress_bar = comfy.utils.ProgressBar(samples.shape[0] * count_translator_passes(translator.model, settings))
+
+    def on_pass() -> None:
+        comfy.model_management.throw_exception_if_processing_interrupted()
+        progress_bar.update(1)
+
+    translated = translator.translate(samples, settings, model.patcher.load_device, on_pass)
+    output = {"samples": translated.to(comfy.model_management.intermediate_device())}
+    if "batch_index" in latent:
+        output["batch_index"] = latent["batch_index"]
+    return (output,)
+
+
+def translate_inputs() -> dict:
+    return {
+        "translator": (TRANSLATOR_TYPE,),
+        "latent": ("LATENT",),
+        "hff": ("FLOAT", {"default": -1.0, "min": -1.0, "max": 1.0, "step": 0.01, "tooltip": TRANSLATOR_HFF_TOOLTIP}),
+        "guidance": (
+            "FLOAT",
+            {"default": 1.0, "min": 1.0, "max": 30.0, "step": 0.1, "tooltip": TRANSLATOR_GUIDANCE_TOOLTIP},
+        ),
+        "steps": ("INT", {"default": 0, "min": 0, "max": 200, "tooltip": TRANSLATOR_STEPS_TOOLTIP}),
+        "seed": ("INT", {"default": 0, "min": 0, "max": 0xFFFFFFFFFFFFFFFF, "control_after_generate": True}),
+    }
+
+
+class SteppeTranslateLatent:
+    CATEGORY = CATEGORY
+    RETURN_TYPES = ("LATENT",)
+    FUNCTION = "translate"
+    DESCRIPTION = (
+        "Translates latents of one VAE into latents of another VAE with a Steppe translator (MiniMax-H3-Image -> "
+        "FLUX.2). Same resolution, no extra sampling pass: decode the result with the target VAE."
+    )
+
+    @classmethod
+    def INPUT_TYPES(cls) -> dict:
+        return {"required": translate_inputs()}
+
+    def translate(
+        self,
+        translator: SteppeTranslatorModel,
+        latent: dict,
+        hff: float,
+        guidance: float,
+        steps: int,
+        seed: int,
+    ) -> tuple[dict]:
+        settings = TranslateSettings(
+            hff=optional_hff(hff), guidance=guidance, steps=optional_positive(steps), seed=seed
+        )
+        return run_translate(translator, latent, settings)
+
+
+class SteppeTranslateLatentAdvanced:
+    CATEGORY = CATEGORY
+    RETURN_TYPES = ("LATENT",)
+    FUNCTION = "translate"
+    DESCRIPTION = "Steppe latent translation with sampler settings (negative hff, shift, noise temperature)."
+
+    @classmethod
+    def INPUT_TYPES(cls) -> dict:
+        inputs = translate_inputs()
+        inputs.update(
+            {
+                "negative_hff": (
+                    "FLOAT",
+                    {"default": -1.0, "min": -1.0, "max": 1.0, "step": 0.01, "tooltip": "Base model: hff of the negative guidance branch. -1 = no hff (null)."},
+                ),
+                "shift": (
+                    "FLOAT",
+                    {"default": 0.0, "min": 0.0, "max": 20.0, "step": 0.1, "tooltip": TRANSLATOR_SHIFT_TOOLTIP},
+                ),
+                "noise_scale": (
+                    "FLOAT",
+                    {"default": -1.0, "min": -1.0, "max": 2.0, "step": 0.01, "tooltip": "Initial noise temperature. -1 = trained default (1.0)."},
+                ),
+            }
+        )
+        return {"required": inputs}
+
+    def translate(
+        self,
+        translator: SteppeTranslatorModel,
+        latent: dict,
+        hff: float,
+        guidance: float,
+        steps: int,
+        seed: int,
+        negative_hff: float,
+        shift: float,
+        noise_scale: float,
+    ) -> tuple[dict]:
+        settings = TranslateSettings(
+            hff=optional_hff(hff),
+            guidance=guidance,
+            negative_hff=optional_hff(negative_hff),
+            steps=optional_positive(steps),
+            shift=optional_positive(shift),
+            noise_scale=None if noise_scale < 0 else noise_scale,
+            seed=seed,
+        )
+        return run_translate(translator, latent, settings)
+
+
 NODE_CLASS_MAPPINGS = {
     "SteppeLoadUpscaler": SteppeLoadUpscaler,
     "SteppeUpscaleLatent": SteppeUpscaleLatent,
     "SteppeUpscaleLatentAdvanced": SteppeUpscaleLatentAdvanced,
     "SteppeMeasureHFF": SteppeMeasureHFF,
+    "SteppeLoadTranslator": SteppeLoadTranslator,
+    "SteppeTranslateLatent": SteppeTranslateLatent,
+    "SteppeTranslateLatentAdvanced": SteppeTranslateLatentAdvanced,
 }
 NODE_DISPLAY_NAME_MAPPINGS = {
     "SteppeLoadUpscaler": "Load Steppe Upscaler",
     "SteppeUpscaleLatent": "Steppe Upscale Latent",
     "SteppeUpscaleLatentAdvanced": "Steppe Upscale Latent (Advanced)",
     "SteppeMeasureHFF": "Steppe Measure HFF",
+    "SteppeLoadTranslator": "Load Steppe Translator",
+    "SteppeTranslateLatent": "Steppe Translate Latent",
+    "SteppeTranslateLatentAdvanced": "Steppe Translate Latent (Advanced)",
 }

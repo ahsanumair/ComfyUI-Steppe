@@ -44,6 +44,22 @@ class FluxTransformerConfig:
         assert len(self.residual_std) == LATENT_CHANNELS, len(self.residual_std)
 
 
+# STDev config keys of features the released networks do not implement -> the value meaning "off"
+UNSUPPORTED_CONFIG_DEFAULTS = {"base_mlp_hidden": 0}
+
+
+def parse_config(values: dict) -> FluxTransformerConfig:
+    """
+    Network configuration from file metadata; STDev keys of unused features are accepted when they are off.
+    """
+    values = dict(values)
+    for key, default in UNSUPPORTED_CONFIG_DEFAULTS.items():
+        value = values.pop(key, default)
+        if value != default:
+            raise ValueError(f"model config {key}={value} is not supported by this Steppe version")
+    return FluxTransformerConfig(**values)
+
+
 def align_source(latents_source: torch.Tensor) -> torch.Tensor:
     """
     args:
@@ -147,9 +163,9 @@ class SourceEncoder(nn.Module):
     projection to the transformer width.
     """
 
-    def __init__(self, channels: int, output_channels: int, num_blocks: int) -> None:
+    def __init__(self, channels: int, output_channels: int, num_blocks: int, input_channels: int = LATENT_CHANNELS) -> None:
         super().__init__()
-        self.input_conv = nn.Conv2d(LATENT_CHANNELS, channels, 3, padding=1)
+        self.input_conv = nn.Conv2d(input_channels, channels, 3, padding=1)
         self.blocks = nn.Sequential(*(PlainResidualBlock(channels) for _ in range(num_blocks)))
         self.upsample_norm = make_group_norm(channels)
         self.upsample = nn.Conv2d(channels, 4 * channels, 3, padding=1)

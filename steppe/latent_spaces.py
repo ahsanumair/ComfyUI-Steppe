@@ -1,7 +1,8 @@
 """
-VAE latent spaces supported by Steppe upscalers: the latent layout handed over by ComfyUI / diffusers (channels,
-2x2 packing), per channel normalization statistics, frame rules and the models that share the VAE. Upscalers work
-on normalized, unpacked latents ("model space"); `normalize` / `denormalize` convert between the two.
+VAE latent spaces supported by Steppe upscalers and translators: the latent layout handed over by ComfyUI /
+diffusers (channels, 2x2 packing), per channel normalization statistics, frame rules, spatial compression and the
+models that share the VAE. Steppe models work on normalized, unpacked latents ("model space"); `normalize` /
+`denormalize` convert between the two.
 """
 
 from dataclasses import dataclass
@@ -17,6 +18,7 @@ class LatentSpace:
     mean, std: per channel statistics of the unpacked latents, empty = handed over latents are already normalized.
     video: the VAE encodes videos (a temporal axis exists).
     compatible_models: models sharing this VAE, for error messages and tooltips.
+    spatial_compression: pixels per token of the unpacked model space latents (side length).
     """
 
     name: str
@@ -28,6 +30,7 @@ class LatentSpace:
     patch_size: int = 1
     video: bool = True
     compatible_models: str = ""
+    spatial_compression: int = 8
 
     @property
     def model_channels(self) -> int:
@@ -132,7 +135,21 @@ FLUX_2 = LatentSpace(
     compatible_models="FLUX.2 [dev], FLUX.2 [klein], MOSS-Image and other models using this VAE; not FLUX.1",
 )
 
-LATENT_SPACES: dict[str, LatentSpace] = {space.name: space for space in (WAN_2_1, FLUX_2)}
+# ComfyUI hands over the MiniMax-H3-Image VAE latents normalized with the VAE's own statistics, as [B, 24, 1, h, w];
+# Steppe translators read them as they are (source latent space only, no upscaler).
+MINIMAX_H3_IMAGE = LatentSpace(
+    name="h3_image",
+    display_name="MiniMax-H3-Image VAE",
+    channels=24,
+    mean=(),
+    std=(),
+    temporal_compression=1,
+    video=False,
+    compatible_models="MiniMax-H3-Image and other models using the H3 image VAE (24 channels, 16x)",
+    spatial_compression=16,
+)
+
+LATENT_SPACES: dict[str, LatentSpace] = {space.name: space for space in (WAN_2_1, FLUX_2, MINIMAX_H3_IMAGE)}
 
 
 def get_latent_space(name: str) -> LatentSpace:

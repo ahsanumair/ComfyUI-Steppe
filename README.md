@@ -8,6 +8,13 @@
 >
 > [![Open in Hugging Face Spaces](https://huggingface.co/datasets/huggingface/badges/resolve/main/open-in-hf-spaces-xl-dark.svg)](https://huggingface.co/spaces/TensorForger/Steppe)
 
+> [!NOTE]
+> ### 🆕 New in 1.2.0: MiniMax-H3-Image → FLUX.2 latent translator
+> [**Steppe-H3-to-Flux.2**](https://huggingface.co/TensorForger/Steppe-H3-to-Flux.2) turns a MiniMax-H3-Image latent
+> into the FLUX.2 latent of the same image, decoded by a FLUX.2 VAE: the most fine detail of all H3 decoders (patch FID
+> 1.53 vs 2.44 for the MiniMax-H3 VAE) in one step. New nodes: **Load Steppe Translator**, **Steppe Translate Latent**
+> and **Steppe Translate Latent (Advanced)**. See [Latent translator](#latent-translator-experimental).
+
 **Steppe** is a family of *generative latent upscalers*: small generative models trained only for upscaling, which
 run directly on VAE latents. The upscaled latent is **decoded straight by the VAE**: no second sampling pass of the
 base model, no hires fix, no prompt.
@@ -17,6 +24,8 @@ base model, no hires fix, no prompt.
 - **One step**: about 45 ms for a 1024 px image with the default model. Most of the time goes to the VAE decode.
 - **Sharpness control** through the high frequency feature (hff).
 - Works with latents of two VAEs (see [Supported models](#supported-models)), all in the same loader and upscale nodes.
+- Experimental **latent translator**: MiniMax-H3-Image latents → FLUX.2 latents of the same image, decoded by a FLUX.2
+  VAE (see [Latent translator](#latent-translator-experimental)).
 
 https://github.com/user-attachments/assets/5ac3da99-5d0a-496e-b78e-5911f3075968
 
@@ -33,6 +42,23 @@ Steppe models are trained per VAE: one model family serves every generative mode
 
 The model cards have the galleries, benchmarks and training details of each family. The nodes download the models on
 first use.
+
+### Latent translator (experimental)
+
+A Steppe translator turns the latents of one VAE into the latents of the same image for another VAE, at the same
+resolution, with the same kind of generative model as the upscalers. The result is decoded by the target VAE.
+
+| source VAE | target VAE | Steppe models on Hugging Face | why |
+|---|---|---|---|
+| MiniMax-H3-Image VAE (`minimax_h3_image_vae`) | FLUX.2 VAE (best with `flux2-vae_small`) | [TensorForger/Steppe-H3-to-Flux.2](https://huggingface.co/TensorForger/Steppe-H3-to-Flux.2) | the FLUX.2 decoder keeps fine detail (small faces, text, textures) that the H3 decoders lose: Axis-V1 1k patch FID 1.53 vs 2.44 for the MiniMax-H3 VAE and 2.01 for P-H3-Image (1-step model); the FLUX.2 upscalers can follow it |
+
+`KSampler (MiniMax-H3-Image) → Steppe Translate Latent → VAE Decode (FLUX.2 VAE)`. The 1-step translation plus the
+FLUX.2 small decode takes 97 ms at 1024 px, about 2x the native H3 decoder (46 ms) and half of P-H3-Image (194 ms).
+P-H3-Image and ostris stay closer to the input on whole-image FID, PSNR and color; the full benchmark is on the
+[model card](https://huggingface.co/TensorForger/Steppe-H3-to-Flux.2#benchmark).
+
+The translator models are distributed under the MiniMax-H3-Image Community License Agreement (they were trained on
+H3-Image latents), not MIT; see the model card. The nodes themselves stay MIT.
 
 ## Installation
 
@@ -62,6 +88,8 @@ FLUX.2 VAE. A model of the wrong VAE stops with an error that names the right on
 | `steppe_flux_2_200M_1step.safetensors` | 1 | 385 MB | FLUX.2 VAE **default**: the quality of the base model in one step |
 | `steppe_flux_2_200M_base.safetensors` | 1-200 (30) | 384 MB | most control and research: steps, CFG on hff; same quality as 1-step |
 | `steppe_flux_2_20M_1step.safetensors` | 1 | 40 MB | lite: very large outputs, real time (with a tiny decoder) |
+| `steppe_h3_to_flux_2_200M_1step.safetensors` | 1 | 385 MB | MiniMax-H3-Image → FLUX.2 translator **default** (Load Steppe Translator) |
+| `steppe_h3_to_flux_2_200M_base.safetensors` | 1-200 (30) | 384 MB | translator base model: best quality (patch FID 1.49), steps, CFG on hff |
 
 The FLUX.2 models upscale images only (no `temporal`).
 
@@ -73,6 +101,9 @@ The FLUX.2 models upscale images only (no `temporal`).
 | **Steppe Upscale Latent** | Upscales a `LATENT`: `spatial` 2x resolution, `temporal` 2x frame rate (Wan 2.1), `hff`, `guidance`, `steps` (base models only, 0 = recommended), `seed`. |
 | **Steppe Upscale Latent (Advanced)** | Adds `negative_hff`, `shift`, `noise_scale` and temporal windows for long videos. |
 | **Steppe Measure HFF** | The hff value of an image, e.g. to match the sharpness of a reference. |
+| **Load Steppe Translator** | Loads a latent translator (`steppe_h3_to_flux_2_*`) and downloads released models if missing. |
+| **Steppe Translate Latent** | Translates a `LATENT` of the source VAE (MiniMax-H3-Image) into a `LATENT` of the target VAE (FLUX.2): `hff` (-1 = off, default), `guidance`, `steps` (base model only, 0 = recommended), `seed`. Decode with the target VAE, or upscale it with a Steppe model of the target VAE first. |
+| **Steppe Translate Latent (Advanced)** | Adds `negative_hff`, `shift`, `noise_scale`. |
 
 Basic graph: `KSampler → Steppe Upscale Latent → VAE Decode`. Images and videos use the same node.
 
@@ -152,7 +183,7 @@ pip install "steppe[standalone] @ git+https://github.com/TensorForger/ComfyUI-St
 ```
 
 ```python
-from steppe import UpscaleSettings, load_upscaler
+from steppe import TranslateSettings, UpscaleSettings, load_translator, load_upscaler
 
 upscaler = load_upscaler("steppe_wan_2_1_200M_1step.safetensors")  # downloads from Hugging Face
 upscaler.model.to("cuda")
@@ -164,6 +195,11 @@ flux_upscaler.model.to("cuda")
 # FLUX.2 latents as ComfyUI and the diffusers FLUX.2 pipelines use them: 2x2 packed and batch norm normalized,
 # [B, 128, H / 16, W / 16]
 flux_upscaled = flux_upscaler.upscale(flux_latents, UpscaleSettings(hff=0.9, guidance=1.0))
+
+translator = load_translator("steppe_h3_to_flux_2_200M_1step.safetensors")
+translator.model.to("cuda")
+# MiniMax-H3-Image latents as ComfyUI uses them, [B, 24, 1, H / 16, W / 16] -> FLUX.2 latents [B, 128, H / 16, W / 16]
+flux_latents = translator.translate(h3_latents, TranslateSettings())
 ```
 
 ## Related
@@ -177,3 +213,6 @@ flux_upscaled = flux_upscaler.upscale(flux_latents, UpscaleSettings(hff=0.9, gui
 
 MIT (see `LICENSE`). Steppe works on latents of the Wan 2.1 VAE (Apache-2.0, Wan Team, Alibaba Group) and of the
 FLUX.2 VAE (Apache-2.0, Black Forest Labs); see `NOTICE`.
+The H3 → FLUX.2 translator models (downloaded from
+[Steppe-H3-to-Flux.2](https://huggingface.co/TensorForger/Steppe-H3-to-Flux.2), not part of this repository) are
+distributed under the MiniMax-H3-Image Community License Agreement.

@@ -1,6 +1,6 @@
 """
 Parity of the production implementation with the STDev research code: the same checkpoint, latents, settings and
-seed must give the same upscaled latents. Needs a CUDA GPU, the STDev repository (STDEV_PATH, default
+seed must give the same upscaled (or translated) latents. Needs a CUDA GPU, the STDev repository (STDEV_PATH, default
 ../STDev) and its development checkpoints in STDEV_PATH/models/latent_upscale_models.
 
 Usage: python tests/test_parity.py
@@ -18,17 +18,25 @@ STDEV_PATH = Path(os.environ.get("STDEV_PATH", REPOSITORY_ROOT.parent / "STDev")
 sys.path.insert(0, str(REPOSITORY_ROOT))
 sys.path.insert(0, str(STDEV_PATH / "src"))
 
-from steppe import UpscaleSettings, load_upscaler_file, wan_transformer  # noqa: E402
+from safetensors.torch import load_file  # noqa: E402
+
+from steppe import TranslateSettings, UpscaleSettings, load_translator_file, load_upscaler_file, wan_transformer  # noqa: E402
 from steppe.latent_spaces import FLUX_2  # noqa: E402
+from steppe.model import parse_model_info, read_metadata  # noqa: E402
+from stdev.comfy_nodes.h3_image import sampling as h3_sampling  # noqa: E402
 from stdev.comfy_nodes.flux_2 import sampling as flux_sampling  # noqa: E402
 from stdev.comfy_nodes.wan_2_1 import distilled_sampling, sampling  # noqa: E402
 from stdev.flux_distill.student import FluxStudentTransformer, upscale_single_step  # noqa: E402
 from stdev.flux_pretrain.model import FluxUpscalerTransformer  # noqa: E402
 from stdev.flux_pretrain.model import ModelConfig as FluxModelConfig  # noqa: E402
+from stdev.h3_distill.student import H3StudentTransformer  # noqa: E402
+from stdev.h3_pretrain.model import H3TranslatorTransformer  # noqa: E402
 from stdev.wan_distill.student import WanStudentTransformer  # noqa: E402
 from stdev.wan_pretrain.model import ModelConfig, WanUpscalerTransformer  # noqa: E402
 
 CHECKPOINT_DIRECTORY = STDEV_PATH / "models" / "latent_upscale_models"
+# exported release files (scripts/export_release.py), compared with the development files when present
+RELEASE_DIRECTORY = Path(os.environ.get("STEPPE_RELEASE_DIR", REPOSITORY_ROOT.parent / "Steppe-H3-to-Flux.2"))
 TOLERANCE = 0.02
 WINDOW_TOLERANCE = 0.1
 CASES = (
@@ -42,6 +50,10 @@ FLUX_CASES = (
     ("image, padded grid", (1, 128, 15, 22)),
     ("batch of 2", (2, 128, 16, 16)),
 )
+
+
+def release_file(file_name: str) -> str:
+    return str(RELEASE_DIRECTORY / file_name)
 
 
 def newest_checkpoint(pattern: str) -> str:
@@ -234,6 +246,77 @@ def check_flux_student(pattern: str, device: torch.device) -> bool:
     return passed
 
 
+# ComfyUI MiniMax-H3-Image latents: [B, 24, 1, H / 16, W / 16], normalized by the VAE
+H3_CASES = (
+    ("image, padded grid", (1, 24, 1, 15, 22)),
+    ("batch of 2", (2, 24, 1, 16, 16)),
+)
+
+
+def load_h3_reference(path: str, student: bool) -> torch.nn.Module:
+    """
+    STDev translator as built by the development nodes: bf16 weights, float32 linear base and residual buffers.
+    """
+    weights = load_file(path)
+    config = dict(parse_model_info(path, read_metadata(path)).config)
+    config["residual_std"] = tuple(config["residual_std"])
+    architecture = H3StudentTransformer if student else H3TranslatorTransformer
+    reference = architecture(FluxModelConfig(**config), (0.0,) * 32)
+    reference.load_state_dict(weights)
+    reference = reference.to(torch.bfloat16).eval().requires_grad_(False)
+    for name, _ in list(reference.named_buffers()):
+        if name not in weights:
+            continue
+        owner_name, _, buffer_name = name.rpartition(".")
+        owner = reference.get_submodule(owner_name) if owner_name else reference
+        setattr(owner, buffer_name, weights[name].float())
+    return reference
+
+
+def check_h3_translator(pattern: str, release_path: str | None, device: torch.device) -> bool:
+    path = newest_checkpoint(pattern)
+    student = "distill" in pattern
+    print(f"H3 -> FLUX.2 {'single step' if student else 'flow'} translator {Path(path).name}")
+    ours = load_translator_file(path, torch.bfloat16)
+    ours.model.to(device)
+    reference = load_h3_reference(path, student).to(device)
+    passed = ours.model.linear_base.weight.dtype == torch.float32 and ours.model.residual_std.dtype == torch.float32
+    print(f"  {'ok  ' if passed else 'FAIL'} float32 linear base / residual buffers in bfloat16 mode")
+    cases = ((0.9, 2.0), (None, 1.0)) if student else ((None, 1.0), (0.9, 3.0))
+    for name, shape in H3_CASES:
+        for hff, guidance in cases:
+            latents = flux_latents(shape, device)
+            if student:
+                settings = h3_sampling.DistilledTranslateSettings(guidance=guidance, hff=hff, noise_scale=1.0, seed=5)
+                expected = h3_sampling.translate_latents_single_step(reference, latents, settings, device, lambda: None)
+            else:
+                settings = h3_sampling.TranslateSettings(
+                    steps=4, cfg=guidance, hff=hff, negative_hff=None, shift=2.0, noise_scale=1.0, seed=5
+                )
+                expected = h3_sampling.translate_latents(reference, latents, settings, device, lambda: None)
+            translated = ours.translate(latents, TranslateSettings(hff=hff, guidance=guidance, steps=4, seed=5))
+            passed &= report(f"{name}, hff {hff}, guidance {guidance}", translated, expected)
+    latents = flux_latents(H3_CASES[0][1], device)
+    settings = TranslateSettings(steps=2, seed=1)
+    passed &= report("4D input = 5D input", ours.translate(latents[:, :, 0], settings), ours.translate(latents, settings), 1e-6)
+    if not student:
+        resolved = ours.resolve_settings(TranslateSettings())
+        passed &= resolved.steps == 30 and resolved.shift == 2.0
+        print(f"  {'ok  ' if passed else 'FAIL'} recommended sampler: steps {resolved.steps}, shift {resolved.shift}")
+    if release_path is not None and os.path.isfile(release_path):
+        released = load_translator_file(release_path, torch.bfloat16)
+        released.model.to(device)
+        settings = TranslateSettings(steps=4, seed=2)
+        passed &= report(f"release file {Path(release_path).name} = development file", released.translate(latents, settings), ours.translate(latents, settings), 1e-6)
+    try:
+        load_upscaler_file(path)
+        print("  FAIL upscaler loader accepted a translator")
+        passed = False
+    except ValueError:
+        print("  ok   upscaler loader rejects the translator")
+    return passed
+
+
 def main() -> None:
     device = torch.device("cuda")
     results = [
@@ -246,6 +329,8 @@ def main() -> None:
         check_flux_flow_model(device),
         check_flux_student("flux_2_flux_distill_v1_raw_*.safetensors", device),
         check_flux_student("flux_2_flux_small_s20m_raw_*.safetensors", device),
+        check_h3_translator("h3_image_h3_translator_v1_multires_ema_*.safetensors", release_file("steppe_h3_to_flux_2_200M_base.safetensors"), device),
+        check_h3_translator("h3_image_h3_distill_multires_raw_*.safetensors", release_file("steppe_h3_to_flux_2_200M_1step.safetensors"), device),
     ]
     print("PASSED" if all(results) else "FAILED")
     sys.exit(0 if all(results) else 1)

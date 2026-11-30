@@ -2,11 +2,14 @@
 End to end test of the nodes inside a ComfyUI installation (no server): VAE encode of an image, Steppe upscaling
 with every released model of the VAE's latent space, VAE decode, PNGs in tests/output; a check that a model of
 another latent space rejects the latent with a clear error; for Wan 2.1 also a long video latent for memory and
-speed. Run with the ComfyUI Python environment.
+speed. For a MiniMax-H3-Image VAE: every released translator, decoded by the target VAE (--target-vae) and compared
+with the native H3 decode (PSNR to the input), plus translation followed by a 2x Steppe upscale. Run with the
+ComfyUI Python environment.
 
 Usage:
     python tests/test_comfyui.py --comfyui ~/comfyui --models-dir ../Steppe-Wan2.1 ../Steppe-Flux.2 --image photo.jpg
     python tests/test_comfyui.py --comfyui ~/comfyui --models-dir ../Steppe-Flux.2 ../Steppe-Wan2.1 --image photo.jpg --vae flux2-vae.safetensors
+    python tests/test_comfyui.py --comfyui ~/comfyui --models-dir ../Steppe-H3-to-Flux.2 ../Steppe-Flux.2 --image photo.jpg --vae minimax_h3_image_vae_fp16.safetensors --size 1024
 """
 
 import argparse
@@ -61,6 +64,7 @@ def main() -> None:
     parser.add_argument("--image", type=Path, required=True)
     parser.add_argument("--vae", default="wan_2.1_vae.safetensors")
     parser.add_argument("--size", type=int, default=512)
+    parser.add_argument("--target-vae", default="flux2-vae_small.safetensors", help="decoder of translated latents")
     arguments = parser.parse_args()
 
     sys.path.insert(0, str(arguments.comfyui))
@@ -94,6 +98,9 @@ def main() -> None:
         for name, space in steppe_nodes.LATENT_SPACES.items()
         if steppe_nodes.matches_latent_space(latent["samples"], space)
     )
+    if any(entry.source_latent_space == space_name for entry in catalog.values()):
+        check_translators(mappings, steppe_nodes, comfy_nodes, vae, latent, image, space_name, arguments.target_vae)
+        return
     released = [name for name in model_names if name in catalog and catalog[name].latent_space == space_name]
     print(f"latent space {space_name}: {released}")
     for model_name in released:
@@ -109,7 +116,7 @@ def main() -> None:
             print(f"{model_name} hff {hff} guidance {guidance}: latent {tuple(upscaled['samples'].shape)}, upscale {elapsed * 1000:.0f} ms")
             save_image(decoded.reshape(1, *decoded.shape[-3:]), f"{Path(model_name).stem}_hff{hff}_g{guidance}.png")
 
-    other = next(name for name in catalog if catalog[name].latent_space != space_name)
+    other = next(name for name in catalog if catalog[name].latent_space != space_name and catalog[name].task == "upscale")
     (wrong,) = mappings["SteppeLoadUpscaler"]().load(other, "auto")
     try:
         upscale.upscale(wrong, latent, True, False, 0.9, 1.0, 0, 0)
@@ -133,6 +140,61 @@ def main() -> None:
         peak = torch.cuda.max_memory_allocated() / 2**30
         print(f"video 81 frames 480x832, spatial {spatial} temporal {temporal} window {window}: {tuple(upscaled['samples'].shape)}, {elapsed:.1f} s, peak {peak:.1f} GiB")
     del steppe_nodes
+
+
+def psnr(image: torch.Tensor, reference: torch.Tensor) -> float:
+    mse = torch.mean((image.reshape(reference.shape).float().clamp(0, 1) - reference.float()) ** 2).item()
+    return 10 * np.log10(1.0 / mse)
+
+
+def check_translators(mappings, steppe_nodes, comfy_nodes, vae, latent, image, space_name: str, target_vae: str) -> None:
+    catalog = steppe_nodes.catalog.CATALOG_BY_FILE_NAME
+    translator_names = mappings["SteppeLoadTranslator"].INPUT_TYPES()["required"]["model_name"][0]
+    print(f"translator list: {translator_names}")
+    upscaler_names = mappings["SteppeLoadUpscaler"].INPUT_TYPES()["required"]["model_name"][0]
+    assert not set(translator_names) & set(upscaler_names), "translators listed by the upscaler loader"
+    (native,) = comfy_nodes.VAEDecode().decode(vae, latent)
+    print(f"native {space_name} decode: PSNR {psnr(native, image):.2f}")
+    save_image(native.reshape(1, *native.shape[-3:]), f"{space_name}_native.png")
+    (decoder,) = comfy_nodes.VAELoader().load_vae(target_vae)
+    simple, advanced = mappings["SteppeTranslateLatent"](), mappings["SteppeTranslateLatentAdvanced"]()
+    released = [name for name in translator_names if name in catalog and catalog[name].source_latent_space == space_name]
+    translated = None
+    for model_name in released:
+        (translator,) = mappings["SteppeLoadTranslator"]().load(model_name, "auto")
+        runs = [("default", lambda: simple.translate(translator, latent, -1.0, 1.0, 0, 0))]
+        if translator.translator.is_single_step:
+            runs.append(("hff 0.9 guidance 2", lambda: simple.translate(translator, latent, 0.9, 2.0, 0, 0)))
+        else:
+            runs.append(("advanced 10 steps", lambda: advanced.translate(translator, latent, -1.0, 1.0, 10, 0, -1.0, 2.0, 1.0)))
+        for label, run in runs:
+            torch.cuda.synchronize()
+            start = time.perf_counter()
+            (output,) = run()
+            torch.cuda.synchronize()
+            elapsed = time.perf_counter() - start
+            (decoded,) = comfy_nodes.VAEDecode().decode(decoder, output)
+            print(f"{model_name} {label}: latent {tuple(output['samples'].shape)}, translate {elapsed * 1000:.0f} ms, PSNR {psnr(decoded, image):.2f}")
+            save_image(decoded.reshape(1, *decoded.shape[-3:]), f"{Path(model_name).stem}_{label.replace(' ', '_')}.png")
+        if translator.translator.is_single_step:
+            translated = output if translated is None else translated
+        try:
+            simple.translate(translator, translated or output, -1.0, 1.0, 0, 0)
+            raise AssertionError("a translator accepted a FLUX.2 latent")
+        except ValueError as error:
+            print(f"target latent rejected: {error}")
+    upscaler_name = "steppe_flux_2_200M_1step.safetensors"
+    if translated is not None and upscaler_name in upscaler_names:
+        (upscaler,) = mappings["SteppeLoadUpscaler"]().load(upscaler_name, "auto")
+        try:
+            mappings["SteppeUpscaleLatent"]().upscale(upscaler, latent, True, False, 0.9, 1.0, 0, 0)
+            raise AssertionError("the FLUX.2 upscaler accepted an H3 latent")
+        except ValueError as error:
+            print(f"H3 latent rejected by the upscaler: {error}")
+        (upscaled,) = mappings["SteppeUpscaleLatent"]().upscale(upscaler, translated, True, False, 0.9, 1.0, 0, 0)
+        (decoded,) = comfy_nodes.VAEDecode().decode(decoder, upscaled)
+        print(f"translate + {upscaler_name}: latent {tuple(upscaled['samples'].shape)}")
+        save_image(decoded.reshape(1, *decoded.shape[-3:]), "translate_then_upscale_2x.png")
 
 
 if __name__ == "__main__":
