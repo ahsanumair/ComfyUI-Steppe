@@ -1,0 +1,1881 @@
+{
+  "id": "ba841742-846c-46ef-9e0e-542067f5a0ae",
+  "revision": 0,
+  "last_node_id": 80,
+  "last_link_id": 162,
+  "nodes": [
+    {
+      "id": 12,
+      "type": "MarkdownNote",
+      "pos": [
+        230.5750197794123,
+        -1296.9598799966902
+      ],
+      "size": [
+        526.9797609075546,
+        557.3235894376338
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "How to use (16 GB VRAM)",
+      "properties": {
+        "Node name for S&R": "MarkdownNote"
+      },
+      "widgets_values": [
+        "## MiniMax H3 Image - 16 GB VRAM version\n\nSame model and sampler as the 16 MP workflow, sized for a **16 GB** card: **16 MP** final, **4 MP** draft. The model was trained on images up to 16 MP; more megapixels give more skin and face detail, but need more VRAM.\n\n**1. Prompt** - write it **long**, like a real photo: who (age, hair, skin, outfit), where, what is around them, the light and its direction, and the camera, e.g. *\"Shot on the iPhone 16 Pro front camera, visible skin texture and pores, natural phone HDR, no retouching, ordinary Instagram photo, not cinematic, not studio.\"* Short prompts give a glossy doll face. *Enhance prompt* (Qwen3.5 upsampler) can write the long version for text-to-image; leave it off with reference pictures.\n\n**2. Size** - pick the ASPECT RATIO. *16 MP* on = final, off = 4 MP draft for testing prompts fast. People: use 3:4 (or 4:3). To try a bigger size, raise *Full megapixels* step by step (max 16).\n\n| Ratio | draft 4 MP | 16 MP |\n|---|---|---|\n| 1:1 | 2048x2048 | 4096x4096 |\n| 3:4 | 1760x2368 | 3552x4736 |\n| 4:3 | 2368x1760 | 4736x3552 |\n| 2:3 | 1664x2496 | 3360x5024 |\n| 3:2 | 2496x1664 | 5024x3360 |\n| 9:16 | 1536x2720 | 3072x5472 |\n| 16:9 | 2720x1536 | 5472x3072 |\n| 21:9 | 3136x1344 | 6272x2688 |\n\n**3. Reference pictures** - ten slots, all bypassed. Select a slot, press **Ctrl+B** to switch it on, and load your picture. Fill slots from 1 upward: the pictures that are on are numbered in slot order, so with slots 1, 2 and 3 on they are `<Picture 1>`, `<Picture 2>`, `<Picture 3>` in the prompt. Picture 1 is the one an edit instruction changes. Each picture adds time and memory: on 16 GB keep it to **10 pictures or fewer**. Keep the VAE connected to the conditioning node so the face and room do not drift.\n\n**4. Sampler** - SamplerCustomAdvanced with **SamplerLCM** (s_noise 1.1 -> s_noise_end 0.9, noise_clip_std 0), BasicScheduler **simple, 6 steps**, denoise 1.0, CFGGuider **cfg 1.0** (no negative prompt). Do not raise the steps: the model is distilled for 6.\n\n**Decode** - plain VAE Decode. It falls back to tiled decode by itself if VRAM runs out.\n"
+      ],
+      "widgets_values_named": {
+        "text": "## MiniMax H3 Image - 16 GB VRAM version\n\nSame model and sampler as the 16 MP workflow, sized for a **16 GB** card: **16 MP** final, **4 MP** draft. The model was trained on images up to 16 MP; more megapixels give more skin and face detail, but need more VRAM.\n\n**1. Prompt** - write it **long**, like a real photo: who (age, hair, skin, outfit), where, what is around them, the light and its direction, and the camera, e.g. *\"Shot on the iPhone 16 Pro front camera, visible skin texture and pores, natural phone HDR, no retouching, ordinary Instagram photo, not cinematic, not studio.\"* Short prompts give a glossy doll face. *Enhance prompt* (Qwen3.5 upsampler) can write the long version for text-to-image; leave it off with reference pictures.\n\n**2. Size** - pick the ASPECT RATIO. *16 MP* on = final, off = 4 MP draft for testing prompts fast. People: use 3:4 (or 4:3). To try a bigger size, raise *Full megapixels* step by step (max 16).\n\n| Ratio | draft 4 MP | 16 MP |\n|---|---|---|\n| 1:1 | 2048x2048 | 4096x4096 |\n| 3:4 | 1760x2368 | 3552x4736 |\n| 4:3 | 2368x1760 | 4736x3552 |\n| 2:3 | 1664x2496 | 3360x5024 |\n| 3:2 | 2496x1664 | 5024x3360 |\n| 9:16 | 1536x2720 | 3072x5472 |\n| 16:9 | 2720x1536 | 5472x3072 |\n| 21:9 | 3136x1344 | 6272x2688 |\n\n**3. Reference pictures** - ten slots, all bypassed. Select a slot, press **Ctrl+B** to switch it on, and load your picture. Fill slots from 1 upward: the pictures that are on are numbered in slot order, so with slots 1, 2 and 3 on they are `<Picture 1>`, `<Picture 2>`, `<Picture 3>` in the prompt. Picture 1 is the one an edit instruction changes. Each picture adds time and memory: on 16 GB keep it to **10 pictures or fewer**. Keep the VAE connected to the conditioning node so the face and room do not drift.\n\n**4. Sampler** - SamplerCustomAdvanced with **SamplerLCM** (s_noise 1.1 -> s_noise_end 0.9, noise_clip_std 0), BasicScheduler **simple, 6 steps**, denoise 1.0, CFGGuider **cfg 1.0** (no negative prompt). Do not raise the steps: the model is distilled for 6.\n\n**Decode** - plain VAE Decode. It falls back to tiled decode by itself if VRAM runs out.\n"
+      },
+      "color": "#222",
+      "bgcolor": "#000"
+    },
+    {
+      "id": 13,
+      "type": "PrimitiveStringMultiline",
+      "pos": [
+        804.9455943586709,
+        -779.4945172726375
+      ],
+      "size": [
+        420,
+        330
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "STRING",
+          "type": "STRING",
+          "links": [
+            43
+          ]
+        }
+      ],
+      "title": "PROMPT",
+      "properties": {
+        "Node name for S&R": "PrimitiveStringMultiline"
+      },
+      "widgets_values": [
+        "A highly realistic, cinematic fashion and lifestyle photograph of a stylish young woman standing outdoors in an elegant urban setting during the early evening. She is positioned slightly to the right of the frame, captured in a natural three-quarter pose, holding a black smartphone delicately in both hands while turning her face toward the camera with a calm, confident, effortlessly elegant expression.\n\nThe woman has long, naturally flowing dark brown hair with subtle layers and a soft middle part, framing her face and falling loosely over her shoulders and back. Her facial features are delicate and naturally defined, with expressive eyes, softly groomed eyebrows, a subtle rosy complexion, and naturally full pink lips. Her makeup is understated and sophisticated, featuring soft natural tones, light blush, and subtle eye definition. Her expression is relaxed, composed, and slightly contemplative.\n\n**Outfit and styling:** She wears a fitted black sleeveless halter-neck top with a high neckline and an elegant open-shoulder design, creating a minimalist and contemporary silhouette. The top is paired with high-waisted dark blue denim jeans featuring a structured waistband, subtle faded denim texture, and classic rear-pocket detailing. A black leather belt adds a refined finishing touch. She carries a sophisticated black leather handbag with multiple straps, polished metallic hardware, and a structured yet slightly relaxed shape, hanging naturally from her forearm.\n\nAccessories include a sleek black smartwatch with a rectangular display on her wrist and delicate silver rings. She holds a slim black smartphone in a natural, casual position. Her styling is understated, modern, feminine, and effortlessly fashionable.\n\n**Environment and background:** The setting is an upscale outdoor restaurant or stylish urban café terrace. Behind her, large decorative flower arrangements featuring abundant white blossoms and deep magenta flowers create a luxurious botanical backdrop. Warm brown wooden vertical slat partitions and elegant outdoor curtains provide architectural texture. Subtle warm ambient lights glow in the background, creating small golden bokeh highlights. The upper background includes a contemporary building façade with glass and architectural elements, while dark green foliage adds depth and atmosphere.\n\nThe foreground consists of a smooth dark gray paved walkway, providing negative space and a clean visual contrast against the subject. The background remains softly blurred, allowing the woman to stand out naturally without losing the recognizable atmosphere of the location.\n\n**Composition and camera perspective:** Vertical portrait photography, approximately 2:3 aspect ratio. Medium-full body framing, showing the woman from her head to her upper thighs, with her body positioned slightly right of center. Natural three-quarter body angle, shoulders gently turned, face looking directly toward the camera. The smartphone and handbag are clearly visible. Eye-level camera perspective, candid street-style editorial composition, with sufficient negative space around the subject.\n\n**Lighting and atmosphere:** Soft, low-light evening illumination with a combination of cool natural ambient light and warm golden decorative lighting in the background. The subject's face and upper body are softly illuminated, maintaining realistic skin tones and delicate facial details. Gentle shadows add dimension without appearing harsh. The background features warm glowing highlights and subtle cinematic bokeh, creating a sophisticated evening atmosphere.\n\n**Color grading:** Moody cinematic color palette featuring deep blacks, charcoal gray, muted navy blue, warm amber, dark brown, natural skin tones, soft ivory flowers, and subtle magenta accents. Slightly desaturated editorial tones with warm highlights and cooler shadows. Rich but natural contrast, elegant dark atmospheric aesthetic, and realistic color reproduction.\n\n**Photography style:** High-end fashion editorial meets candid luxury lifestyle photography. Shot on a professional full-frame mirrorless camera, 85mm portrait lens, f/1.8 aperture, shallow depth of field, beautifully rendered background bokeh, sharp focus on the woman's eyes and face, realistic skin texture, fine hair details, natural proportions, authentic fabric textures, detailed leather accessories, subtle film grain, professional color grading, high dynamic range, photorealistic, 8K quality.\n\nThe overall image should feel like an authentic spontaneous street-style photograph taken outside an exclusive restaurant at dusk: sophisticated, understated, feminine, modern, effortlessly fashionable, and cinematic, with a natural sense of elegance rather than a staged studio appearance."
+      ],
+      "widgets_values_named": {
+        "value": "A highly realistic, cinematic fashion and lifestyle photograph of a stylish young woman standing outdoors in an elegant urban setting during the early evening. She is positioned slightly to the right of the frame, captured in a natural three-quarter pose, holding a black smartphone delicately in both hands while turning her face toward the camera with a calm, confident, effortlessly elegant expression.\n\nThe woman has long, naturally flowing dark brown hair with subtle layers and a soft middle part, framing her face and falling loosely over her shoulders and back. Her facial features are delicate and naturally defined, with expressive eyes, softly groomed eyebrows, a subtle rosy complexion, and naturally full pink lips. Her makeup is understated and sophisticated, featuring soft natural tones, light blush, and subtle eye definition. Her expression is relaxed, composed, and slightly contemplative.\n\n**Outfit and styling:** She wears a fitted black sleeveless halter-neck top with a high neckline and an elegant open-shoulder design, creating a minimalist and contemporary silhouette. The top is paired with high-waisted dark blue denim jeans featuring a structured waistband, subtle faded denim texture, and classic rear-pocket detailing. A black leather belt adds a refined finishing touch. She carries a sophisticated black leather handbag with multiple straps, polished metallic hardware, and a structured yet slightly relaxed shape, hanging naturally from her forearm.\n\nAccessories include a sleek black smartwatch with a rectangular display on her wrist and delicate silver rings. She holds a slim black smartphone in a natural, casual position. Her styling is understated, modern, feminine, and effortlessly fashionable.\n\n**Environment and background:** The setting is an upscale outdoor restaurant or stylish urban café terrace. Behind her, large decorative flower arrangements featuring abundant white blossoms and deep magenta flowers create a luxurious botanical backdrop. Warm brown wooden vertical slat partitions and elegant outdoor curtains provide architectural texture. Subtle warm ambient lights glow in the background, creating small golden bokeh highlights. The upper background includes a contemporary building façade with glass and architectural elements, while dark green foliage adds depth and atmosphere.\n\nThe foreground consists of a smooth dark gray paved walkway, providing negative space and a clean visual contrast against the subject. The background remains softly blurred, allowing the woman to stand out naturally without losing the recognizable atmosphere of the location.\n\n**Composition and camera perspective:** Vertical portrait photography, approximately 2:3 aspect ratio. Medium-full body framing, showing the woman from her head to her upper thighs, with her body positioned slightly right of center. Natural three-quarter body angle, shoulders gently turned, face looking directly toward the camera. The smartphone and handbag are clearly visible. Eye-level camera perspective, candid street-style editorial composition, with sufficient negative space around the subject.\n\n**Lighting and atmosphere:** Soft, low-light evening illumination with a combination of cool natural ambient light and warm golden decorative lighting in the background. The subject's face and upper body are softly illuminated, maintaining realistic skin tones and delicate facial details. Gentle shadows add dimension without appearing harsh. The background features warm glowing highlights and subtle cinematic bokeh, creating a sophisticated evening atmosphere.\n\n**Color grading:** Moody cinematic color palette featuring deep blacks, charcoal gray, muted navy blue, warm amber, dark brown, natural skin tones, soft ivory flowers, and subtle magenta accents. Slightly desaturated editorial tones with warm highlights and cooler shadows. Rich but natural contrast, elegant dark atmospheric aesthetic, and realistic color reproduction.\n\n**Photography style:** High-end fashion editorial meets candid luxury lifestyle photography. Shot on a professional full-frame mirrorless camera, 85mm portrait lens, f/1.8 aperture, shallow depth of field, beautifully rendered background bokeh, sharp focus on the woman's eyes and face, realistic skin texture, fine hair details, natural proportions, authentic fabric textures, detailed leather accessories, subtle film grain, professional color grading, high dynamic range, photorealistic, 8K quality.\n\nThe overall image should feel like an authentic spontaneous street-style photograph taken outside an exclusive restaurant at dusk: sophisticated, understated, feminine, modern, effortlessly fashionable, and cinematic, with a natural sense of elegance rather than a staged studio appearance."
+      }
+    },
+    {
+      "id": 20,
+      "type": "SamplerLCM",
+      "pos": [
+        1666.0761488527226,
+        -772.2731920031117
+      ],
+      "size": [
+        300,
+        110
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "SAMPLER",
+          "type": "SAMPLER",
+          "links": [
+            13
+          ]
+        }
+      ],
+      "title": "SamplerLCM (real skin)",
+      "properties": {
+        "Node name for S&R": "SamplerLCM"
+      },
+      "widgets_values": [
+        1,
+        0.9,
+        0
+      ],
+      "widgets_values_named": {
+        "s_noise": 1,
+        "s_noise_end": 0.9,
+        "noise_clip_std": 0
+      }
+    },
+    {
+      "id": 21,
+      "type": "SamplerCustomAdvanced",
+      "pos": [
+        2000.7784396904967,
+        -1247.3044508510413
+      ],
+      "size": [
+        330,
+        130
+      ],
+      "flags": {},
+      "order": 19,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "noise",
+          "type": "NOISE",
+          "link": 11
+        },
+        {
+          "name": "guider",
+          "type": "GUIDER",
+          "link": 12
+        },
+        {
+          "name": "sampler",
+          "type": "SAMPLER",
+          "link": 13
+        },
+        {
+          "name": "sigmas",
+          "type": "SIGMAS",
+          "link": 14
+        },
+        {
+          "name": "latent_image",
+          "type": "LATENT",
+          "link": 15
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "type": "LATENT",
+          "links": [
+            84
+          ]
+        },
+        {
+          "name": "denoised_output",
+          "type": "LATENT",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "SamplerCustomAdvanced"
+      }
+    },
+    {
+      "id": 22,
+      "type": "VAELoader",
+      "pos": [
+        808.2628514732489,
+        -939.8479359700591
+      ],
+      "size": [
+        420,
+        70
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            20,
+            86
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAELoader"
+      },
+      "widgets_values": [
+        "minimax_h3_image_vae_fp16.safetensors"
+      ],
+      "widgets_values_named": {
+        "vae_name": "minimax_h3_image_vae_fp16.safetensors"
+      }
+    },
+    {
+      "id": 24,
+      "type": "MiniMaxH3ImageConditioning",
+      "pos": [
+        1297.8530639278595,
+        -1244.9145140558558
+      ],
+      "size": [
+        330,
+        176
+      ],
+      "flags": {},
+      "order": 14,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 19
+        },
+        {
+          "name": "vae",
+          "shape": 7,
+          "type": "VAE",
+          "link": 20
+        },
+        {
+          "name": "images.image_0",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "prompt",
+          "type": "STRING",
+          "widget": {
+            "name": "prompt"
+          },
+          "link": 43
+        },
+        {
+          "name": "width",
+          "type": "INT",
+          "widget": {
+            "name": "width"
+          },
+          "link": 22
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "widget": {
+            "name": "height"
+          },
+          "link": 23
+        }
+      ],
+      "outputs": [
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "links": [
+            37,
+            40
+          ]
+        },
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": [
+            15
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MiniMaxH3ImageConditioning"
+      },
+      "widgets_values": [
+        "",
+        0,
+        0
+      ],
+      "widgets_values_named": {
+        "prompt": "",
+        "width": 0,
+        "height": 0
+      }
+    },
+    {
+      "id": 25,
+      "type": "BasicScheduler",
+      "pos": [
+        1666.748898847655,
+        -919.6734419473702
+      ],
+      "size": [
+        300,
+        110
+      ],
+      "flags": {},
+      "order": 15,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 34
+        }
+      ],
+      "outputs": [
+        {
+          "name": "SIGMAS",
+          "type": "SIGMAS",
+          "links": [
+            14
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "BasicScheduler"
+      },
+      "widgets_values": [
+        "simple",
+        6,
+        1
+      ],
+      "widgets_values_named": {
+        "scheduler": "simple",
+        "steps": 6,
+        "denoise": 1
+      }
+    },
+    {
+      "id": 28,
+      "type": "CLIPLoader",
+      "pos": [
+        806.3434172236723,
+        -1107.9285017204816
+      ],
+      "size": [
+        420,
+        120
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "links": [
+            19
+          ]
+        }
+      ],
+      "title": "Load CLIP (text encoder)",
+      "properties": {
+        "Node name for S&R": "CLIPLoader"
+      },
+      "widgets_values": [
+        "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "minimax",
+        "default"
+      ],
+      "widgets_values_named": {
+        "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "type": "minimax",
+        "device": "default"
+      }
+    },
+    {
+      "id": 30,
+      "type": "ResolutionSelector",
+      "pos": [
+        821.2146871445647,
+        -390.3405550596604
+      ],
+      "size": [
+        300,
+        240
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "width",
+          "type": "INT",
+          "links": [
+            22
+          ]
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "links": [
+            23
+          ]
+        }
+      ],
+      "title": "ASPECT RATIO",
+      "properties": {
+        "Node name for S&R": "ResolutionSelector"
+      },
+      "widgets_values": [
+        "3:4 (Portrait Standard)",
+        2,
+        32
+      ],
+      "widgets_values_named": {
+        "aspect_ratio": "3:4 (Portrait Standard)",
+        "megapixels": 2,
+        "multiple": 32
+      }
+    },
+    {
+      "id": 31,
+      "type": "CFGGuider",
+      "pos": [
+        1666.748898847655,
+        -1049.6734419473703
+      ],
+      "size": [
+        300,
+        100
+      ],
+      "flags": {},
+      "order": 18,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 36
+        },
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "link": 37
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "link": 38
+        }
+      ],
+      "outputs": [
+        {
+          "name": "GUIDER",
+          "type": "GUIDER",
+          "links": [
+            12
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "CFGGuider"
+      },
+      "widgets_values": [
+        1
+      ],
+      "widgets_values_named": {
+        "cfg": 1
+      }
+    },
+    {
+      "id": 32,
+      "type": "UNETLoader",
+      "pos": [
+        806.3434172236723,
+        -1247.9285017204816
+      ],
+      "size": [
+        420,
+        90
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            34,
+            36
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "UNETLoader"
+      },
+      "widgets_values": [
+        "minimax_h3_image_pruned_int8_convrot.safetensors",
+        "default"
+      ],
+      "widgets_values_named": {
+        "unet_name": "minimax_h3_image_pruned_int8_convrot.safetensors",
+        "weight_dtype": "default"
+      }
+    },
+    {
+      "id": 34,
+      "type": "SaveImage",
+      "pos": [
+        2745.1442080026873,
+        -1063.2949589896161
+      ],
+      "size": [
+        401.9699935190997,
+        576.0342337624261
+      ],
+      "flags": {},
+      "order": 25,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 57
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "SaveImage"
+      },
+      "widgets_values": [
+        "h3_image_vaes/original_vae"
+      ],
+      "widgets_values_named": {
+        "filename_prefix": "h3_image_vaes/original_vae"
+      }
+    },
+    {
+      "id": 35,
+      "type": "RandomNoise",
+      "pos": [
+        1666.748898847655,
+        -1159.6734419473703
+      ],
+      "size": [
+        300,
+        82
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "NOISE",
+          "type": "NOISE",
+          "links": [
+            11
+          ]
+        }
+      ],
+      "title": "Seed",
+      "properties": {
+        "Node name for S&R": "RandomNoise"
+      },
+      "widgets_values": [
+        652288825458379,
+        "fixed"
+      ],
+      "widgets_values_named": {
+        "noise_seed": 652288825458379,
+        "control_after_generate": "fixed"
+      }
+    },
+    {
+      "id": 37,
+      "type": "ConditioningZeroOut",
+      "pos": [
+        1666.748898847655,
+        -1249.6734419473703
+      ],
+      "size": [
+        300,
+        50
+      ],
+      "flags": {},
+      "order": 17,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "conditioning",
+          "type": "CONDITIONING",
+          "link": 40
+        }
+      ],
+      "outputs": [
+        {
+          "name": "CONDITIONING",
+          "type": "CONDITIONING",
+          "links": [
+            38
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "ConditioningZeroOut"
+      }
+    },
+    {
+      "id": 38,
+      "type": "VAEDecode",
+      "pos": [
+        2738.1716146864983,
+        -1155.590695705779
+      ],
+      "size": [
+        419.0335481800439,
+        46
+      ],
+      "flags": {},
+      "order": 21,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "samples",
+          "type": "LATENT",
+          "link": 79
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 47
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            57,
+            62
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAEDecode"
+      }
+    },
+    {
+      "id": 39,
+      "type": "VAELoader",
+      "pos": [
+        2739.3844678449823,
+        -1270.3280088700624
+      ],
+      "size": [
+        420,
+        70
+      ],
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            47
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAELoader"
+      },
+      "widgets_values": [
+        "minimax_h3_image_vae_fp16.safetensors"
+      ],
+      "widgets_values_named": {
+        "vae_name": "minimax_h3_image_vae_fp16.safetensors"
+      }
+    },
+    {
+      "id": 40,
+      "type": "VAELoader",
+      "pos": [
+        3682.292994859586,
+        -1266.8071960324555
+      ],
+      "size": [
+        420,
+        70
+      ],
+      "flags": {},
+      "order": 9,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            49
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAELoader"
+      },
+      "widgets_values": [
+        "ostris_h3_image_vae_fp16.safetensors"
+      ],
+      "widgets_values_named": {
+        "vae_name": "ostris_h3_image_vae_fp16.safetensors"
+      }
+    },
+    {
+      "id": 41,
+      "type": "SaveImage",
+      "pos": [
+        3688.052735017291,
+        -1059.774146152007
+      ],
+      "size": [
+        401.9699935190997,
+        576.0342337624261
+      ],
+      "flags": {},
+      "order": 30,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 48
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "SaveImage"
+      },
+      "widgets_values": [
+        "h3_image_vaes/ostris_h3_vae"
+      ],
+      "widgets_values_named": {
+        "filename_prefix": "h3_image_vaes/ostris_h3_vae"
+      }
+    },
+    {
+      "id": 42,
+      "type": "VAEDecode",
+      "pos": [
+        3681.080141701102,
+        -1152.0698828681705
+      ],
+      "size": [
+        419.0335481800439,
+        46
+      ],
+      "flags": {},
+      "order": 24,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "samples",
+          "type": "LATENT",
+          "link": 83
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 49
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            48,
+            159
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAEDecode"
+      }
+    },
+    {
+      "id": 43,
+      "type": "VAELoader",
+      "pos": [
+        4634.46075314154,
+        -1265.5895048470413
+      ],
+      "size": [
+        399.4140587075617,
+        60.248764650950534
+      ],
+      "flags": {},
+      "order": 10,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            52
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAELoader"
+      },
+      "widgets_values": [
+        "flux2-vae_small.safetensors"
+      ],
+      "widgets_values_named": {
+        "vae_name": "flux2-vae_small.safetensors"
+      }
+    },
+    {
+      "id": 44,
+      "type": "SaveImage",
+      "pos": [
+        4635.840747583443,
+        -1056.1376586351246
+      ],
+      "size": [
+        401.9699935190997,
+        576.0342337624261
+      ],
+      "flags": {},
+      "order": 32,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 51
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": [
+            160
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "SaveImage"
+      },
+      "widgets_values": [
+        "h3_image_vaes/translate_flux2_vae"
+      ],
+      "widgets_values_named": {
+        "filename_prefix": "h3_image_vaes/translate_flux2_vae"
+      }
+    },
+    {
+      "id": 45,
+      "type": "VAEDecode",
+      "pos": [
+        4635.618627407021,
+        -1155.6713089444484
+      ],
+      "size": [
+        404.94843045363905,
+        46
+      ],
+      "flags": {},
+      "order": 29,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "samples",
+          "type": "LATENT",
+          "link": 156
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 52
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            51
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAEDecode"
+      }
+    },
+    {
+      "id": 46,
+      "type": "SteppeLoadTranslator",
+      "pos": [
+        4172.7403080595595,
+        -1248.0316959818879
+      ],
+      "size": [
+        433.6195262675478,
+        82.81402749386848
+      ],
+      "flags": {},
+      "order": 11,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "translator",
+          "type": "STEPPE_TRANSLATOR",
+          "links": [
+            53
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "SteppeLoadTranslator"
+      },
+      "widgets_values": [
+        "steppe_h3_to_flux_2_200M_1step.safetensors",
+        "auto"
+      ],
+      "widgets_values_named": {
+        "model_name": "steppe_h3_to_flux_2_200M_1step.safetensors",
+        "dtype": "auto"
+      }
+    },
+    {
+      "id": 47,
+      "type": "SteppeTranslateLatent",
+      "pos": [
+        4176.799736194043,
+        -1111.414288346357
+      ],
+      "size": [
+        419.51894201875984,
+        174
+      ],
+      "flags": {},
+      "order": 23,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "translator",
+          "type": "STEPPE_TRANSLATOR",
+          "link": 53
+        },
+        {
+          "name": "latent",
+          "type": "LATENT",
+          "link": 82
+        }
+      ],
+      "outputs": [
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": [
+            156
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "SteppeTranslateLatent"
+      },
+      "widgets_values": [
+        0.95,
+        1.5,
+        0,
+        0,
+        "fixed"
+      ],
+      "widgets_values_named": {
+        "hff": 0.95,
+        "guidance": 1.5,
+        "steps": 0,
+        "seed": 0,
+        "control_after_generate": "fixed"
+      }
+    },
+    {
+      "id": 48,
+      "type": "Image Comparer (rgthree)",
+      "pos": [
+        5405.698069304781,
+        -1270.0385115588856
+      ],
+      "size": [
+        480.84603814851323,
+        699.6391562715675
+      ],
+      "flags": {},
+      "order": 34,
+      "mode": 0,
+      "inputs": [
+        {
+          "dir": 3,
+          "name": "image_a",
+          "type": "IMAGE",
+          "link": 161
+        },
+        {
+          "dir": 3,
+          "name": "image_b",
+          "type": "IMAGE",
+          "link": 162
+        }
+      ],
+      "outputs": [
+        {
+          "dir": 4,
+          "name": "images",
+          "shape": 3,
+          "type": "IMAGE",
+          "links": null
+        }
+      ],
+      "properties": {
+        "comparer_mode": "Slide"
+      },
+      "widgets_values": [
+        [
+          {
+            "name": "A",
+            "selected": true,
+            "url": "/api/view?filename=rgthree.compare._temp_clvss_00091_.png&type=temp&subfolder=&rand=0.6312836919922268"
+          },
+          {
+            "name": "B",
+            "selected": true,
+            "url": "/api/view?filename=rgthree.compare._temp_clvss_00092_.png&type=temp&subfolder=&rand=0.7491345993620749"
+          }
+        ]
+      ],
+      "widgets_values_named": {
+        "rgthree_comparer": {
+          "images": [
+            {
+              "name": "A",
+              "selected": true,
+              "url": "/api/view?filename=rgthree.compare._temp_clvss_00091_.png&type=temp&subfolder=&rand=0.6312836919922268",
+              "img": {}
+            },
+            {
+              "name": "B",
+              "selected": true,
+              "url": "/api/view?filename=rgthree.compare._temp_clvss_00092_.png&type=temp&subfolder=&rand=0.7491345993620749",
+              "img": {}
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 51,
+      "type": "Reroute",
+      "pos": [
+        5109.580927353134,
+        -1257.4427910696888
+      ],
+      "size": [
+        75,
+        26
+      ],
+      "flags": {},
+      "order": 26,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "",
+          "type": "*",
+          "link": 62
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "type": "IMAGE",
+          "links": [
+            162
+          ]
+        }
+      ],
+      "properties": {
+        "showOutputText": false,
+        "horizontal": false
+      }
+    },
+    {
+      "id": 52,
+      "type": "Reroute",
+      "pos": [
+        5111.294995204013,
+        -1205.0439030501748
+      ],
+      "size": [
+        75,
+        26
+      ],
+      "flags": {},
+      "order": 28,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "",
+          "type": "*",
+          "link": 73
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "type": "IMAGE",
+          "links": []
+        }
+      ],
+      "properties": {
+        "showOutputText": false,
+        "horizontal": false
+      }
+    },
+    {
+      "id": 53,
+      "type": "Reroute",
+      "pos": [
+        5111.294995204011,
+        -1148.8390293540472
+      ],
+      "size": [
+        75,
+        26
+      ],
+      "flags": {},
+      "order": 31,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "",
+          "type": "*",
+          "link": 159
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "type": "IMAGE",
+          "links": []
+        }
+      ],
+      "properties": {
+        "showOutputText": false,
+        "horizontal": false
+      }
+    },
+    {
+      "id": 54,
+      "type": "Reroute",
+      "pos": [
+        5111.294995204013,
+        -1097.7436896302945
+      ],
+      "size": [
+        75,
+        26
+      ],
+      "flags": {},
+      "order": 33,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "",
+          "type": "*",
+          "link": 160
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "type": "IMAGE",
+          "links": [
+            161
+          ]
+        }
+      ],
+      "properties": {
+        "showOutputText": false,
+        "horizontal": false
+      }
+    },
+    {
+      "id": 55,
+      "type": "VAELoader",
+      "pos": [
+        3209.7995778128093,
+        -1269.0312167667907
+      ],
+      "size": [
+        420,
+        70
+      ],
+      "flags": {},
+      "order": 12,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            70
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAELoader"
+      },
+      "widgets_values": [
+        "p-h3-image_vae_bf16.safetensors"
+      ],
+      "widgets_values_named": {
+        "vae_name": "p-h3-image_vae_bf16.safetensors"
+      }
+    },
+    {
+      "id": 56,
+      "type": "VAEDecode",
+      "pos": [
+        3208.5867246543253,
+        -1154.2939036025057
+      ],
+      "size": [
+        419.0335481800439,
+        46
+      ],
+      "flags": {},
+      "order": 22,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "samples",
+          "type": "LATENT",
+          "link": 80
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 70
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            71,
+            73
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAEDecode"
+      }
+    },
+    {
+      "id": 57,
+      "type": "SaveImage",
+      "pos": [
+        3215.5593179705143,
+        -1061.998166886343
+      ],
+      "size": [
+        401.9699935190997,
+        576.0342337624261
+      ],
+      "flags": {},
+      "order": 27,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 71
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "SaveImage"
+      },
+      "widgets_values": [
+        "h3_image_vaes/p_h3_vae"
+      ],
+      "widgets_values_named": {
+        "filename_prefix": "h3_image_vaes/p_h3_vae"
+      }
+    },
+    {
+      "id": 58,
+      "type": "LoadImage",
+      "pos": [
+        1500.3120398125698,
+        -538.9020686338109
+      ],
+      "size": [
+        346.17466611252235,
+        575.0430579425406
+      ],
+      "flags": {},
+      "order": 13,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            85
+          ]
+        },
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "LoadImage"
+      },
+      "widgets_values": [
+        "night&neon_051.jpg",
+        "image"
+      ],
+      "widgets_values_named": {
+        "image": "night&neon_051.jpg",
+        "upload": "image"
+      }
+    },
+    {
+      "id": 60,
+      "type": "ComfySwitchNode",
+      "pos": [
+        2396.6062166328843,
+        -1055.7185405754606
+      ],
+      "size": [
+        270,
+        78
+      ],
+      "flags": {},
+      "order": 20,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "on_false",
+          "shape": 7,
+          "type": "LATENT",
+          "link": 84
+        },
+        {
+          "name": "on_true",
+          "shape": 7,
+          "type": "LATENT",
+          "link": 87
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "type": "LATENT",
+          "links": [
+            79,
+            80,
+            82,
+            83
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "ComfySwitchNode"
+      },
+      "widgets_values": [
+        false
+      ],
+      "widgets_values_named": {
+        "switch": false
+      }
+    },
+    {
+      "id": 61,
+      "type": "VAEEncode",
+      "pos": [
+        1874.8631755713238,
+        -541.8387924256845
+      ],
+      "size": [
+        140,
+        46
+      ],
+      "flags": {},
+      "order": 16,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "pixels",
+          "type": "IMAGE",
+          "link": 85
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 86
+        }
+      ],
+      "outputs": [
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": [
+            87
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAEEncode"
+      }
+    }
+  ],
+  "links": [
+    [
+      11,
+      35,
+      0,
+      21,
+      0,
+      "NOISE"
+    ],
+    [
+      12,
+      31,
+      0,
+      21,
+      1,
+      "GUIDER"
+    ],
+    [
+      13,
+      20,
+      0,
+      21,
+      2,
+      "SAMPLER"
+    ],
+    [
+      14,
+      25,
+      0,
+      21,
+      3,
+      "SIGMAS"
+    ],
+    [
+      15,
+      24,
+      1,
+      21,
+      4,
+      "LATENT"
+    ],
+    [
+      34,
+      32,
+      0,
+      25,
+      0,
+      "MODEL"
+    ],
+    [
+      36,
+      32,
+      0,
+      31,
+      0,
+      "MODEL"
+    ],
+    [
+      37,
+      24,
+      0,
+      31,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      38,
+      37,
+      0,
+      31,
+      2,
+      "CONDITIONING"
+    ],
+    [
+      40,
+      24,
+      0,
+      37,
+      0,
+      "CONDITIONING"
+    ],
+    [
+      47,
+      39,
+      0,
+      38,
+      1,
+      "VAE"
+    ],
+    [
+      48,
+      42,
+      0,
+      41,
+      0,
+      "IMAGE"
+    ],
+    [
+      49,
+      40,
+      0,
+      42,
+      1,
+      "VAE"
+    ],
+    [
+      51,
+      45,
+      0,
+      44,
+      0,
+      "IMAGE"
+    ],
+    [
+      52,
+      43,
+      0,
+      45,
+      1,
+      "VAE"
+    ],
+    [
+      53,
+      46,
+      0,
+      47,
+      0,
+      "STEPPE_TRANSLATOR"
+    ],
+    [
+      57,
+      38,
+      0,
+      34,
+      0,
+      "IMAGE"
+    ],
+    [
+      62,
+      38,
+      0,
+      51,
+      0,
+      "IMAGE"
+    ],
+    [
+      70,
+      55,
+      0,
+      56,
+      1,
+      "VAE"
+    ],
+    [
+      71,
+      56,
+      0,
+      57,
+      0,
+      "IMAGE"
+    ],
+    [
+      73,
+      56,
+      0,
+      52,
+      0,
+      "IMAGE"
+    ],
+    [
+      79,
+      60,
+      0,
+      38,
+      0,
+      "LATENT"
+    ],
+    [
+      80,
+      60,
+      0,
+      56,
+      0,
+      "LATENT"
+    ],
+    [
+      82,
+      60,
+      0,
+      47,
+      1,
+      "LATENT"
+    ],
+    [
+      83,
+      60,
+      0,
+      42,
+      0,
+      "LATENT"
+    ],
+    [
+      84,
+      21,
+      0,
+      60,
+      0,
+      "LATENT"
+    ],
+    [
+      85,
+      58,
+      0,
+      61,
+      0,
+      "IMAGE"
+    ],
+    [
+      86,
+      22,
+      0,
+      61,
+      1,
+      "VAE"
+    ],
+    [
+      87,
+      61,
+      0,
+      60,
+      1,
+      "LATENT"
+    ],
+    [
+      19,
+      28,
+      0,
+      24,
+      0,
+      "CLIP"
+    ],
+    [
+      20,
+      22,
+      0,
+      24,
+      1,
+      "VAE"
+    ],
+    [
+      43,
+      13,
+      0,
+      24,
+      3,
+      "STRING"
+    ],
+    [
+      22,
+      30,
+      0,
+      24,
+      4,
+      "INT"
+    ],
+    [
+      23,
+      30,
+      1,
+      24,
+      5,
+      "INT"
+    ],
+    [
+      156,
+      47,
+      0,
+      45,
+      0,
+      "LATENT"
+    ],
+    [
+      159,
+      42,
+      0,
+      53,
+      0,
+      "IMAGE"
+    ],
+    [
+      160,
+      44,
+      0,
+      54,
+      0,
+      "IMAGE"
+    ],
+    [
+      161,
+      54,
+      0,
+      48,
+      0,
+      "IMAGE"
+    ],
+    [
+      162,
+      51,
+      0,
+      48,
+      1,
+      "IMAGE"
+    ]
+  ],
+  "groups": [
+    {
+      "id": 3,
+      "title": "Models",
+      "bounding": [
+        786.3434172236723,
+        -1327.9285017204816,
+        460,
+        480
+      ],
+      "color": "#3f789e",
+      "flags": {}
+    },
+    {
+      "id": 5,
+      "title": "Render",
+      "bounding": [
+        1266.7488988476593,
+        -1329.6734419473703,
+        1099.859833475658,
+        684.5472920894072
+      ],
+      "color": "#3f789e",
+      "flags": {}
+    },
+    {
+      "id": 6,
+      "title": "Original H3 Image VAE",
+      "bounding": [
+        2714.431822600471,
+        -1350.9442473523197,
+        456.1960650202818,
+        891.5719061289376
+      ],
+      "color": "#3f789e",
+      "flags": {}
+    },
+    {
+      "id": 7,
+      "title": "Ostris H3 Image VAE",
+      "bounding": [
+        3657.340349615075,
+        -1347.4234345147133,
+        456.1960650202818,
+        891.5719061289376
+      ],
+      "color": "#3f789e",
+      "flags": {}
+    },
+    {
+      "id": 8,
+      "title": "Steppe-H3-To-Flux.2",
+      "bounding": [
+        4131.867239964394,
+        -1349.1450066056932,
+        926.457456166771,
+        889.6524718793602
+      ],
+      "color": "#3f789e",
+      "flags": {}
+    },
+    {
+      "id": 9,
+      "title": "Compare",
+      "bounding": [
+        5074.501005120053,
+        -1350.462870010065,
+        827.8315422095311,
+        801.5931247663146
+      ],
+      "color": "#3f789e",
+      "flags": {}
+    },
+    {
+      "id": 10,
+      "title": "P-H3-Image",
+      "bounding": [
+        3184.8469325682977,
+        -1349.6474552490479,
+        456.1960650202818,
+        891.5719061289376
+      ],
+      "color": "#3f789e",
+      "flags": {}
+    },
+    {
+      "id": 11,
+      "title": "Encode Existing Image",
+      "bounding": [
+        1470.1267872240373,
+        -620.5747043405776,
+        567.002677462782,
+        674.2838709367074
+      ],
+      "color": "#3f789e",
+      "flags": {}
+    }
+  ],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.3234918430760678,
+      "offset": [
+        -1568.25291010327,
+        2245.877874076153
+      ]
+    },
+    "frontendVersion": "1.59.11"
+  },
+  "version": 0.4
+}
