@@ -21,6 +21,7 @@ sys.path.insert(0, str(STDEV_PATH / "src"))
 from safetensors.torch import load_file  # noqa: E402
 
 from steppe import TranslateSettings, UpscaleSettings, load_translator_file, load_upscaler_file, wan_transformer  # noqa: E402
+from steppe import flux_transformer  # noqa: E402
 from steppe.latent_spaces import FLUX_2  # noqa: E402
 from steppe.model import parse_model_info, read_metadata  # noqa: E402
 from stdev.comfy_nodes.h3_image import sampling as h3_sampling  # noqa: E402
@@ -145,20 +146,35 @@ def check_temporal_windows(device: torch.device) -> bool:
 
 
 def check_chunking(device: torch.device) -> bool:
-    path = newest_checkpoint("wan_2_1_wan_distill_v1_*.safetensors")
-    print("frame and row chunking (must be exact)")
-    ours = load_upscaler_file(path, torch.bfloat16)
-    ours.model.to(device)
-    latents = raw_latents((1, 16, 5, 24, 32), device)
-    settings = UpscaleSettings(spatial=True, temporal=True, seed=5)
-    whole = ours.upscale(latents, settings)
-    original = wan_transformer.TOKENS_PER_CHUNK
-    wan_transformer.TOKENS_PER_CHUNK = 1000
-    try:
-        chunked = ours.upscale(latents, settings)
-    finally:
-        wan_transformer.TOKENS_PER_CHUNK = original
-    return report("chunked vs whole", chunked, whole, 1e-3)
+    """
+    Chunks of frames, bands of rows and chunks of frames streamed through all blocks change only the rounding
+    (run in float32: in bfloat16 the different matmul shapes change the rounding by about 1%).
+    """
+    print("frame, row and stream chunking (must be exact)")
+    limits = {"TOKENS_PER_CHUNK": 1000, "STREAM_TOKENS_PER_CHUNK": 1000}
+    cases = (
+        ("wan_2_1_wan_distill_v1_*.safetensors", (1, 16, 7, 24, 32), UpscaleSettings(spatial=True, temporal=True, seed=5)),
+        ("wan_2_1_wan_distill_v1_*.safetensors", (2, 16, 6, 32, 40), UpscaleSettings(spatial=False, temporal=True, seed=5)),
+        ("wan_2_1_wan_distill_v1_*.safetensors", (1, 16, 1, 60, 88), UpscaleSettings(seed=5)),
+        ("flux_2_flux_distill_v1_raw_*.safetensors", (1, 128, 30, 44), UpscaleSettings(seed=5)),
+    )
+    results = []
+    for pattern, shape, settings in cases:
+        ours = load_upscaler_file(newest_checkpoint(pattern), torch.float32)
+        ours.model.to(device)
+        latents = raw_latents(shape, device) if len(shape) == 5 else flux_latents(shape, device)
+        whole = ours.upscale(latents, settings)
+        module = wan_transformer if ours.info.latent_space == "wan_2_1" else flux_transformer
+        originals = {name: getattr(module, name) for name in limits if hasattr(module, name)}
+        for name in originals:
+            setattr(module, name, limits[name])
+        try:
+            chunked = ours.upscale(latents, settings)
+        finally:
+            for name, value in originals.items():
+                setattr(module, name, value)
+        results.append(report(f"chunked vs whole, {ours.info.latent_space} {shape}", chunked, whole, 1e-3))
+    return all(results)
 
 
 def load_flux_reference(path: str, student: bool) -> torch.nn.Module:

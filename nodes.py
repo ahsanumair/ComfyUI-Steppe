@@ -21,12 +21,14 @@ import comfy.utils
 import folder_paths
 
 from .steppe import catalog
+from .steppe.acceleration import compile_network
 from .steppe.hff import compute_raw_immerkaer, quantile_normalize
 from .steppe.latent_spaces import LATENT_SPACES, LatentSpace
 from .steppe.model import SteppeUpscaler, load_upscaler_file, parse_model_info, read_metadata
-from .steppe.sampling import UpscaleSettings, count_model_passes, count_temporal_windows, target_size_of
+from .steppe.sampling import WINDOW_SIZE, UpscaleSettings, count_model_passes, count_temporal_windows, target_size_of
 from .steppe.translation import SteppeTranslator, TranslateSettings, load_translator_file
 from .steppe.translation import count_model_passes as count_translator_passes
+from .steppe.wan_transformer import SteppeWanTransformer
 
 logger = logging.getLogger("steppe")
 
@@ -35,8 +37,8 @@ CATEGORY = "Steppe"
 UPSCALER_TYPE = "STEPPE_UPSCALER"
 TRANSLATOR_TYPE = "STEPPE_TRANSLATOR"
 DTYPES = {"bfloat16": torch.bfloat16, "float32": torch.float32}
-BYTES_PER_TOKEN_FACTOR = 10
-CHUNK_BYTES_FACTOR = 6
+# safety factor on the activation memory estimates of the networks
+MEMORY_MARGIN = 1.2
 
 HFF_TOOLTIP = (
     "High frequency feature: target sharpness / fine detail of the upscaled result, [0...1] "
@@ -62,6 +64,10 @@ TRANSLATOR_GUIDANCE_TOOLTIP = (
 )
 TRANSLATOR_STEPS_TOOLTIP = "Base models only (1-step models ignore it). 0 = recommended: 30 for MiniMax-H3-Image -> FLUX.2."
 TRANSLATOR_SHIFT_TOOLTIP = "Base models: sigma shift of the sampling schedule. 0 = recommended: 2 for MiniMax-H3-Image -> FLUX.2."
+COMPILE_TOOLTIP = (
+    "torch.compile the network: about 20% faster, same result. The first run and every new resolution take a few "
+    "seconds longer (compilation). Needs a working Triton install; falls back to normal mode if compilation fails."
+)
 TEMPORAL_TOOLTIP = (
     "2x frame rate of videos: T -> 1 + 2 (T - 1) latent frames (4T - 3 -> 8T - 7 pixel frames). "
     "Ignored for images and by image-only models (FLUX.2)."
@@ -178,12 +184,15 @@ class SteppeLoadUpscaler:
             "required": {
                 "model_name": (list_models(), {"tooltip": f"Missing released models are downloaded. {descriptions}"}),
                 "dtype": (["auto", *DTYPES], {"default": "auto", "tooltip": "auto = bfloat16 where supported."}),
+                "compile": ("BOOLEAN", {"default": False, "tooltip": COMPILE_TOOLTIP}),
             }
         }
 
-    def load(self, model_name: str, dtype: str) -> tuple[SteppeModel]:
+    def load(self, model_name: str, dtype: str, compile: bool = False) -> tuple[SteppeModel]:
         path = resolve_model_path(model_name)
         upscaler = load_upscaler_file(path, resolve_dtype(dtype))
+        if compile:
+            compile_network(upscaler.model)
         entry = catalog.CATALOG_BY_FILE_NAME.get(model_name)
         if entry is not None:
             catalog.report_updates(entry.repository, entry.file_name, upscaler.info.version)
@@ -203,13 +212,14 @@ def estimate_memory(upscaler: SteppeUpscaler, samples_shape: tuple[int, ...], se
     if settings.temporal_window > 0:
         source_frames = min(source_frames, settings.temporal_window + settings.temporal_context)
     frames, target_height, target_width = target_size_of((source_frames, height, width), settings.spatial, settings.temporal)
-    config = upscaler.model.config
-    element_size = torch.finfo(upscaler.model.dtype).bits // 8
-    tokens = frames * target_height * target_width
-    chunk_tokens = max(target_height * target_width, 65536)
-    return element_size * (
-        BYTES_PER_TOKEN_FACTOR * tokens * config.width + CHUNK_BYTES_FACTOR * chunk_tokens * config.mlp_hidden
-    )
+    target_height += -target_height % WINDOW_SIZE
+    target_width += -target_width % WINDOW_SIZE
+    model = upscaler.model
+    if isinstance(model, SteppeWanTransformer):
+        estimate = model.activation_bytes(frames, target_height, target_width, frames != source_frames)
+    else:
+        estimate = model.activation_bytes(frames, target_height, target_width)
+    return MEMORY_MARGIN * estimate
 
 
 def matches_latent_space(samples: torch.Tensor, space: LatentSpace) -> bool:
@@ -449,12 +459,15 @@ class SteppeLoadTranslator:
                     {"tooltip": f"Missing released models are downloaded. {descriptions}"},
                 ),
                 "dtype": (["auto", *DTYPES], {"default": "auto", "tooltip": "auto = bfloat16 where supported."}),
+                "compile": ("BOOLEAN", {"default": False, "tooltip": COMPILE_TOOLTIP}),
             }
         }
 
-    def load(self, model_name: str, dtype: str) -> tuple[SteppeTranslatorModel]:
+    def load(self, model_name: str, dtype: str, compile: bool = False) -> tuple[SteppeTranslatorModel]:
         path = resolve_model_path(model_name)
         translator = load_translator_file(path, resolve_dtype(dtype))
+        if compile:
+            compile_network(translator.model)
         entry = catalog.CATALOG_BY_FILE_NAME.get(model_name)
         if entry is not None:
             catalog.report_updates(entry.repository, entry.file_name, translator.info.version)
@@ -471,13 +484,9 @@ def estimate_translator_memory(translator: SteppeTranslator, samples_shape: tupl
     patch = translator.source_space.patch_size
     scale = translator.source_space.spatial_compression // translator.target_space.spatial_compression
     height, width = samples_shape[-2] * patch * scale, samples_shape[-1] * patch * scale
-    config = translator.model.config
-    element_size = torch.finfo(translator.model.dtype).bits // 8
-    tokens = height * width
-    chunk_tokens = max(tokens, 65536)
-    return element_size * (
-        BYTES_PER_TOKEN_FACTOR * tokens * config.width + CHUNK_BYTES_FACTOR * chunk_tokens * config.mlp_hidden
-    )
+    height += -height % WINDOW_SIZE
+    width += -width % WINDOW_SIZE
+    return MEMORY_MARGIN * translator.model.activation_bytes(height, width)
 
 
 def check_translator_latent(translator: SteppeTranslator, samples: torch.Tensor) -> None:

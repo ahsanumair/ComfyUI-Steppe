@@ -15,8 +15,11 @@ Latent translators turn the latents of one VAE into the latents of another (Mini
     translator = load_translator("steppe_h3_to_flux_2_200M_1step.safetensors")
     translator.model.to("cuda")
     flux_latents = translator.translate(h3_latents, TranslateSettings())  # decode with a FLUX.2 VAE
+
+    compile_network(upscaler.model)  # optional torch.compile, about 20% faster after a warm-up
 """
 
+from .acceleration import compile_network
 from .catalog import CATALOG, CatalogEntry
 from .hff import estimate_hff
 from .latent_spaces import LATENT_SPACES, LatentSpace
@@ -24,7 +27,7 @@ from .model import ModelInfo, SteppeUpscaler, load_upscaler, load_upscaler_file
 from .sampling import UpscaleSettings
 from .translation import SteppeTranslator, TranslateSettings, load_translator, load_translator_file
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 __all__ = [
     "CATALOG",
@@ -36,6 +39,7 @@ __all__ = [
     "SteppeUpscaler",
     "TranslateSettings",
     "UpscaleSettings",
+    "compile_network",
     "estimate_hff",
     "load_translator",
     "load_translator_file",

@@ -9,11 +9,22 @@
 > [![Open in Hugging Face Spaces](https://huggingface.co/datasets/huggingface/badges/resolve/main/open-in-hf-spaces-xl-dark.svg)](https://huggingface.co/spaces/TensorForger/Steppe)
 
 > [!NOTE]
-> ### 🆕 New in 1.2.0: MiniMax-H3-Image → FLUX.2 latent translator
-> [**Steppe-H3-to-Flux.2**](https://huggingface.co/TensorForger/Steppe-H3-to-Flux.2) turns a MiniMax-H3-Image latent
-> into the FLUX.2 latent of the same image, decoded by a FLUX.2 VAE: the most fine detail of all H3 decoders (patch FID
-> 1.53 vs 2.44 for the MiniMax-H3 VAE) in one step. New nodes: **Load Steppe Translator**, **Steppe Translate Latent**
-> and **Steppe Translate Latent (Advanced)**. See [Latent translator](#latent-translator-experimental).
+> ### 🆕 New in 1.3.0: low VRAM and speed update
+> The networks now run in bands of rows, and Wan 2.1 videos stream through the network in chunks of frames: the same
+> result as before with a fraction of the memory, and a bit faster. A 2048 → 4096 upscale (FLUX.2 VAE, the second
+> step of the 4x example workflows) needs 0.7 GB instead of 4.6 GB, so it no longer spills into system memory on
+> 6-8 GB GPUs, where that can make it take minutes. An 8192 px output fits in about 2.6 GB. New loader option **compile**
+> (`torch.compile`) for about 20% more speed.
+>
+> | 1-step 200M models, RTX 5090 | 1.2.0 | 1.3.0 | 1.3.0 + compile |
+> |---|---|---|---|
+> | FLUX.2, 1024 → 2048 | 213 ms, 1.14 GB | 181 ms, 0.38 GB | 142 ms |
+> | FLUX.2, 2048 → 4096 | 821 ms, 4.58 GB | 727 ms, 0.72 GB | 610 ms |
+> | Wan 2.1, 2048 → 4096 | 748 ms, 4.92 GB | 646 ms, 0.72 GB | 539 ms |
+> | Wan 2.1 video, 81 frames 480x832 → 161 frames 960x1664 | 3.65 s, 8.51 GB | 2.98 s, 1.12 GB | 2.57 s |
+>
+> Peak activation memory, without the model weights (0.4 GB). The H3 → FLUX.2 translator uses the same network and
+> gets the same savings.
 
 **Steppe** is a family of *generative latent upscalers*: small generative models trained only for upscaling, which
 run directly on VAE latents. The upscaled latent is **decoded straight by the VAE**: no second sampling pass of the
@@ -97,11 +108,11 @@ The FLUX.2 models upscale images only (no `temporal`).
 
 | node | what it does |
 |---|---|
-| **Load Steppe Upscaler** | Loads a model and downloads released models if missing. `dtype`: auto (bfloat16 where supported) or float32. |
+| **Load Steppe Upscaler** | Loads a model and downloads released models if missing. `dtype`: auto (bfloat16 where supported) or float32. `compile`: `torch.compile` the network, about 20% faster after a few seconds of compilation on the first run and on new resolutions; needs Triton, falls back to normal mode otherwise. |
 | **Steppe Upscale Latent** | Upscales a `LATENT`: `spatial` 2x resolution, `temporal` 2x frame rate (Wan 2.1), `hff`, `guidance`, `steps` (base models only, 0 = recommended), `seed`. |
 | **Steppe Upscale Latent (Advanced)** | Adds `negative_hff`, `shift`, `noise_scale` and temporal windows for long videos. |
 | **Steppe Measure HFF** | The hff value of an image, e.g. to match the sharpness of a reference. |
-| **Load Steppe Translator** | Loads a latent translator (`steppe_h3_to_flux_2_*`) and downloads released models if missing. |
+| **Load Steppe Translator** | Loads a latent translator (`steppe_h3_to_flux_2_*`) and downloads released models if missing. `dtype` and `compile` as in the upscaler loader. |
 | **Steppe Translate Latent** | Translates a `LATENT` of the source VAE (MiniMax-H3-Image) into a `LATENT` of the target VAE (FLUX.2): `hff` (-1 = off, default), `guidance`, `steps` (base model only, 0 = recommended), `seed`. Decode with the target VAE, or upscale it with a Steppe model of the target VAE first. |
 | **Steppe Translate Latent (Advanced)** | Adds `negative_hff`, `shift`, `noise_scale`. |
 
@@ -146,8 +157,11 @@ Image Comparer of [rgthree-comfy](https://github.com/rgthree/rgthree-comfy).
 - **Base model**: same quality as the 1-step model for general use; it is for control and research (steps, CFG on
   hff, negative hff, shift, noise scale).
 - **Decoding large outputs**: use `VAE Decode (Tiled)` for 2048 px images and upscaled videos.
-- **Video**: 81 frames at 480x832 → 960x1664 at 2x frame rate takes 3.5 s and 9 GB peak VRAM with the 1-step model
+- **Video**: 81 frames at 480x832 → 960x1664 at 2x frame rate takes 3.2 s and 1.8 GB peak VRAM with the 1-step model
   (RTX 5090), plus the VAE decode.
+- **Low VRAM**: the networks run in bands of rows and long videos in chunks of frames, with the same result as in
+  one piece. A 4096 px output (2048 → 4096) needs about 1.2 GB VRAM with the 200M models (weights included), an
+  8192 px output about 2.6 GB. The VAE decode needs much more: use `VAE Decode (Tiled)`.
 - **Not supported**: the Wan 2.2 5B (TI2V) VAE (48 channels), and FLUX.1, SD3 and SDXL latents. 16 channel FLUX.1 /
   SD3 latents pass the Wan 2.1 channel check but give wrong results.
 
@@ -183,10 +197,11 @@ pip install "steppe[standalone] @ git+https://github.com/TensorForger/ComfyUI-St
 ```
 
 ```python
-from steppe import TranslateSettings, UpscaleSettings, load_translator, load_upscaler
+from steppe import TranslateSettings, UpscaleSettings, compile_network, load_translator, load_upscaler
 
 upscaler = load_upscaler("steppe_wan_2_1_200M_1step.safetensors")  # downloads from Hugging Face
 upscaler.model.to("cuda")
+compile_network(upscaler.model)  # optional: torch.compile, about 20% faster after a warm-up
 # raw (unnormalized) Wan 2.1 VAE latents, [B, 16, T, H, W] or [B, 16, H, W]
 upscaled = upscaler.upscale(latents, UpscaleSettings(spatial=True, temporal=False, hff=0.9, guidance=1.0))
 

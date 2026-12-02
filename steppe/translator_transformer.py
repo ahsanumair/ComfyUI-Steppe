@@ -24,6 +24,9 @@ from .flux_transformer import (
     FluxTransformerConfig,
     SourceEncoder,
     TransformerBlock,
+    activation_bytes,
+    embed_tokens,
+    project_output,
     shifted_window_mask,
 )
 
@@ -89,6 +92,13 @@ class SteppeFluxTranslator(nn.Module):
     def dtype(self) -> torch.dtype:
         return self.input_conv.weight.dtype
 
+    def activation_bytes(self, height: int, width: int) -> int:
+        """
+        returns:
+            rough peak activation memory in bytes of translating one sample to an [H, W] target latent grid
+        """
+        return activation_bytes(self.config, self.dtype, height * width, self.guided)
+
     def from_residual(self, residual: torch.Tensor, latents_base: torch.Tensor) -> torch.Tensor:
         """
         args:
@@ -125,12 +135,12 @@ class SteppeFluxTranslator(nn.Module):
         assert (SCALE * latents_source.shape[2], SCALE * latents_source.shape[3]) == (height, width)
         condition = self.conditioning(sigmas, hff, hff_mask, guidance)
         stacked = torch.cat([noisy_residual, latents_base.to(noisy_residual.dtype)], dim=1)  # [N, 64, H, W]
-        features = self.input_conv(stacked) + self.source_encoder(latents_source.to(noisy_residual.dtype))
-        tokens = features.permute(0, 2, 3, 1).contiguous()  # [N, H, W, D]
-        del features, stacked
+        tokens = embed_tokens(
+            self.input_conv, self.source_encoder, stacked, latents_source.to(noisy_residual.dtype)
+        )  # [N, H, W, D]
+        del stacked
         shift_mask = shifted_window_mask(height, width, WINDOW_SIZE // 2, tokens.device)
         for block in self.blocks:
             tokens = block(tokens, condition, shift_mask)
-        shift, scale = self.output_modulation(condition)[:, None, None, :].chunk(2, dim=-1)
-        velocity = self.output(self.output_norm(tokens) * (1 + scale) + shift)  # [N, H, W, 32]
+        velocity = project_output(tokens, condition, self.output_modulation, self.output_norm, self.output)
         return velocity.permute(0, 3, 1, 2)

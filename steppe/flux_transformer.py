@@ -26,6 +26,12 @@ SIGMA_SCALE = 1000.0
 HFF_SCALE = 1000.0
 GUIDANCE_SCALE = 500.0
 MAX_NORM_GROUPS = 32
+# tokens per band of rows of the transformer blocks: bounds the activation memory, the result does not depend on it
+TOKENS_PER_CHUNK = 16384
+# memory estimate: band activations in units of TOKENS_PER_CHUNK * mlp_hidden, sampler bytes per latent value
+BAND_ACTIVATION_FACTOR = 3
+SAMPLER_BYTES_PER_VALUE_SINGLE_STEP = 16
+SAMPLER_BYTES_PER_VALUE_FLOW = 24
 
 
 @dataclass(frozen=True)
@@ -68,6 +74,21 @@ def align_source(latents_source: torch.Tensor) -> torch.Tensor:
         latents_aligned: [N, C, 2h, 2w], bilinear
     """
     return functional.interpolate(latents_source, scale_factor=2, mode="bilinear", align_corners=False)
+
+
+def conv_rows(conv: nn.Conv2d, features: torch.Tensor, start: int, end: int) -> torch.Tensor:
+    """
+    Output rows [start, end) of a 3x3 convolution with padding 1 (exact, reads one halo row on each side).
+
+    args:
+        features: [N, C, H, W]
+    returns:
+        output: [N, C_out, end - start, W]
+    """
+    height = features.shape[2]
+    rows = features[:, :, max(0, start - 1) : min(height, end + 1)]
+    rows = functional.pad(rows, (0, 0, int(start == 0), int(end == height)))
+    return functional.conv2d(rows, conv.weight, conv.bias, padding=(0, 1))
 
 
 def make_group_norm(channels: int) -> nn.GroupNorm:
@@ -182,6 +203,77 @@ class SourceEncoder(nn.Module):
         features = functional.pixel_shuffle(self.upsample(functional.silu(self.upsample_norm(features))), 2)
         return self.output(features)
 
+    def encode(self, latents_source: torch.Tensor) -> torch.Tensor:
+        """
+        Source resolution part (group norms need the whole image).
+
+        args:
+            latents_source: [N, C, h, w]
+        returns:
+            activated: [N, channels, h, w], input of `upsample_rows`
+        """
+        return functional.silu(self.upsample_norm(self.blocks(self.input_conv(latents_source))))
+
+    def upsample_rows(self, activated: torch.Tensor, start: int, end: int) -> torch.Tensor:
+        """
+        args:
+            activated: [N, channels, h, w], output of `encode`
+            start, end: source rows
+        returns:
+            features: [N, output_channels, 2 (end - start), 2w], rows [2 start, 2 end) of `forward`
+        """
+        return self.output(functional.pixel_shuffle(conv_rows(self.upsample, activated, start, end), 2))
+
+
+def embed_tokens(
+    input_conv: nn.Conv2d, source_encoder: SourceEncoder, stacked: torch.Tensor, source: torch.Tensor
+) -> torch.Tensor:
+    """
+    input_conv(stacked) + source_encoder(source) in bands of rows, channels last.
+
+    args:
+        stacked: [N, C_in, H, W]
+        source: [N, C_source, H / 2, W / 2]
+    returns:
+        tokens: [N, H, W, D]
+    """
+    count, _, height, width = stacked.shape
+    activated = source_encoder.encode(source)
+    tokens = stacked.new_empty(count, height, width, input_conv.out_channels)
+    band_rows = rows_per_band(count, height, width)
+    for start in range(0, height, band_rows):
+        end = min(height, start + band_rows)
+        features = conv_rows(input_conv, stacked, start, end)
+        features += source_encoder.upsample_rows(activated, start // 2, end // 2)
+        tokens[:, start:end] = features.permute(0, 2, 3, 1)
+    return tokens
+
+
+def project_output(
+    tokens: torch.Tensor,
+    condition: torch.Tensor,
+    output_modulation: nn.Module,
+    output_norm: nn.Module,
+    output: nn.Linear,
+) -> torch.Tensor:
+    """
+    Modulated output projection in bands of rows.
+
+    args:
+        tokens: [N, H, W, D]
+        condition: [N, condition_dim]
+    returns:
+        velocity: [N, H, W, C]
+    """
+    count, height, width, _ = tokens.shape
+    shift, scale = output_modulation(condition)[:, None, None, :].chunk(2, dim=-1)
+    velocity = tokens.new_empty(count, height, width, output.out_features)
+    band_rows = rows_per_band(count, height, width)
+    for start in range(0, height, band_rows):
+        end = min(height, start + band_rows)
+        velocity[:, start:end] = output(output_norm(tokens[:, start:end]) * (1 + scale) + shift)
+    return velocity
+
 
 def window_partition(tokens: torch.Tensor) -> torch.Tensor:
     """
@@ -226,6 +318,28 @@ def shifted_window_mask(height: int, width: int, shift: int, device: torch.devic
     return region_windows[:, :, None] == region_windows[:, None, :]
 
 
+def rows_per_band(count: int, height: int, width: int) -> int:
+    """
+    returns:
+        rows per band, a multiple of WINDOW_SIZE, such that a band of `count` frames has about TOKENS_PER_CHUNK
+        tokens (at least one window row)
+    """
+    window_rows = max(1, TOKENS_PER_CHUNK // (count * width * WINDOW_SIZE))
+    return min(height, window_rows * WINDOW_SIZE)
+
+
+def activation_bytes(config: FluxTransformerConfig, dtype: torch.dtype, tokens: int, guided: bool) -> int:
+    """
+    returns:
+        rough peak activation memory in bytes of one network pass and its sampling tensors for `tokens` target tokens:
+        the residual stream, the activations of one band of rows and float32 latents of the sampler
+    """
+    element_size = torch.finfo(dtype).bits // 8
+    band = BAND_ACTIVATION_FACTOR * min(tokens, TOKENS_PER_CHUNK) * config.mlp_hidden
+    sampler_bytes = SAMPLER_BYTES_PER_VALUE_SINGLE_STEP if guided else SAMPLER_BYTES_PER_VALUE_FLOW
+    return element_size * (tokens * config.width + band) + sampler_bytes * tokens * LATENT_CHANNELS
+
+
 class TransformerBlock(nn.Module):
     """
     DiT style block with adaLN-zero modulation: (shifted) window self-attention with relative position bias and
@@ -258,43 +372,50 @@ class TransformerBlock(nn.Module):
         )
         self.feed_forward_output = nn.Linear(config.mlp_hidden, dim)
 
-    def _attention(self, tokens: torch.Tensor, shift_mask: torch.Tensor) -> torch.Tensor:
+    def _attention(self, tokens: torch.Tensor, shift_mask: torch.Tensor | None) -> torch.Tensor:
         """
         args:
-            tokens: [N, H, W, D]
-            shift_mask: [windows, t, t], dtype: torch.bool, used by shifted blocks
+            tokens: [N, h, W, D], whole window rows, already cyclically shifted for shifted blocks
+            shift_mask: [windows, t, t] of these window rows, dtype: torch.bool, None for unshifted blocks
         returns:
-            attended: [N, H, W, D]
+            attended: [N, h, W, D]
         """
         count, height, width, dim = tokens.shape
-        if self.shift:
-            tokens = torch.roll(tokens, (-self.shift, -self.shift), dims=(1, 2))
         windows = window_partition(self.qkv(tokens))  # [N, windows, t, 3D]
         num_windows, window_tokens = windows.shape[1], windows.shape[2]
         qkv = windows.reshape(count * num_windows, window_tokens, 3, self.heads, self.head_dim).permute(
             2, 0, 3, 1, 4
         )
+        del windows
         qkv = torch.stack([self.query_norm(qkv[0]), self.key_norm(qkv[1]), qkv[2]])
         bias = self.relative_bias[:, self.relative_index].to(qkv.dtype)[None]  # [1, heads, t, t]
-        if self.shift:
+        if shift_mask is not None:
             bias = bias.masked_fill(~shift_mask[:, None], float("-inf"))  # [windows, heads, t, t]
             bias = bias.expand(count, -1, -1, -1, -1).reshape(
                 count * num_windows, self.heads, window_tokens, window_tokens
             )
         attended = functional.scaled_dot_product_attention(qkv[0], qkv[1], qkv[2], attn_mask=bias)
+        del qkv
         attended = attended.permute(0, 2, 1, 3).reshape(count, num_windows, window_tokens, dim)
-        attended = window_merge(self.attention_output(attended), height, width)
-        if self.shift:
-            attended = torch.roll(attended, (self.shift, self.shift), dims=(1, 2))
-        return attended
+        return window_merge(self.attention_output(attended), height, width)
 
-    def _feed_forward(self, tokens: torch.Tensor) -> torch.Tensor:
-        hidden = self.feed_forward_input(tokens).permute(0, 3, 1, 2)  # [N, F, H, W]
-        hidden = self.feed_forward_conv(hidden).permute(0, 2, 3, 1)
+    def _feed_forward(self, tokens: torch.Tensor, crop: tuple[int, int] = (0, 0)) -> torch.Tensor:
+        """
+        args:
+            tokens: [N, h, W, D], including `crop` = (top, bottom) halo rows for the 3x3 convolution
+        returns:
+            output: [N, h - top - bottom, W, D]
+        """
+        hidden = self.feed_forward_input(tokens).permute(0, 3, 1, 2)  # [N, F, h, W]
+        hidden = self.feed_forward_conv(hidden)
+        hidden = hidden[:, :, crop[0] : hidden.shape[2] - crop[1]].permute(0, 2, 3, 1)
         return self.feed_forward_output(functional.gelu(hidden, approximate="tanh"))
 
     def forward(self, tokens: torch.Tensor, condition: torch.Tensor, shift_mask: torch.Tensor) -> torch.Tensor:
         """
+        Updates the tokens in place, band of rows by band of rows (exact: attention bands are whole window rows,
+        feed forward bands read one halo row on each side for the depthwise convolution).
+
         args:
             tokens: [N, H, W, D]
             condition: [N, condition_dim]
@@ -302,10 +423,38 @@ class TransformerBlock(nn.Module):
         returns:
             tokens: [N, H, W, D]
         """
+        count, height, width, _ = tokens.shape
         modulation = self.modulation(condition)[:, None, None, :].chunk(6, dim=-1)  # 6 x [N, 1, 1, D]
         shift_a, scale_a, gate_a, shift_f, scale_f, gate_f = modulation
-        tokens = tokens + gate_a * self._attention(self.norm(tokens) * (1 + scale_a) + shift_a, shift_mask)
-        return tokens + gate_f * self._feed_forward(self.norm(tokens) * (1 + scale_f) + shift_f)
+        band_rows = rows_per_band(count, height, width)
+        columns = width // WINDOW_SIZE
+        for start in range(0, height, band_rows):
+            end = min(height, start + band_rows)
+            if self.shift:
+                rows = (torch.arange(start, end, device=tokens.device) + self.shift) % height
+                band = torch.roll(tokens.index_select(1, rows), -self.shift, dims=2)
+                mask = shift_mask[start // WINDOW_SIZE * columns : end // WINDOW_SIZE * columns]
+                attended = self._attention(self.norm(band) * (1 + scale_a) + shift_a, mask)
+                tokens.index_add_(1, rows, gate_a * torch.roll(attended, self.shift, dims=2))
+            else:
+                band = tokens[:, start:end]
+                attended = self._attention(self.norm(band) * (1 + scale_a) + shift_a, None)
+                band += gate_a * attended
+            del band, attended
+        previous_row = None  # last row of the previous band before its update (top halo)
+        for start in range(0, height, band_rows):
+            end = min(height, start + band_rows)
+            halo_end = min(height, end + 1)
+            band = tokens[:, start:halo_end]
+            if previous_row is not None:
+                band = torch.cat([previous_row, band], dim=1)
+            crop = (int(previous_row is not None), halo_end - end)
+            output = self._feed_forward(self.norm(band) * (1 + scale_f) + shift_f, crop)
+            del band
+            previous_row = tokens[:, end - 1 : end].clone() if end < height else None
+            tokens[:, start:end] += gate_f * output
+            del output
+        return tokens
 
 
 class SteppeFluxTransformer(nn.Module):
@@ -334,6 +483,13 @@ class SteppeFluxTransformer(nn.Module):
     @property
     def dtype(self) -> torch.dtype:
         return self.input_conv.weight.dtype
+
+    def activation_bytes(self, num_frames: int, height: int, width: int) -> int:
+        """
+        returns:
+            rough peak activation memory in bytes of upscaling one sample to a [T, H, W] target latent grid
+        """
+        return activation_bytes(self.config, self.dtype, num_frames * height * width, self.guided)
 
     def from_residual(self, residual: torch.Tensor, latents_source: torch.Tensor) -> torch.Tensor:
         """
@@ -377,12 +533,10 @@ class SteppeFluxTransformer(nn.Module):
         source = latents_source.permute(0, 2, 1, 3, 4).reshape(batch_size * num_frames, channels, height // 2, width // 2)
         source = source.to(noisy.dtype)
         stacked = torch.cat([noisy, align_source(source)], dim=1)
-        features = self.input_conv(stacked) + self.source_encoder(source)  # [N, D, H, W]
-        tokens = features.permute(0, 2, 3, 1).contiguous()  # [N, H, W, D]
-        del features, stacked
+        tokens = embed_tokens(self.input_conv, self.source_encoder, stacked, source)  # [N, H, W, D]
+        del stacked, noisy
         shift_mask = shifted_window_mask(height, width, WINDOW_SIZE // 2, tokens.device)
         for block in self.blocks:
             tokens = block(tokens, condition, shift_mask)
-        shift, scale = self.output_modulation(condition)[:, None, None, :].chunk(2, dim=-1)
-        velocity = self.output(self.output_norm(tokens) * (1 + scale) + shift)  # [N, H, W, C]
+        velocity = project_output(tokens, condition, self.output_modulation, self.output_norm, self.output)
         return velocity.reshape(batch_size, num_frames, height, width, channels).permute(0, 4, 1, 2, 3)

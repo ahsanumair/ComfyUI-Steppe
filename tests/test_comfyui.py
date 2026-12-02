@@ -116,6 +116,8 @@ def main() -> None:
             print(f"{model_name} hff {hff} guidance {guidance}: latent {tuple(upscaled['samples'].shape)}, upscale {elapsed * 1000:.0f} ms")
             save_image(decoded.reshape(1, *decoded.shape[-3:]), f"{Path(model_name).stem}_hff{hff}_g{guidance}.png")
 
+    check_compile(mappings, upscale, latent, released[0])
+
     other = next(name for name in catalog if catalog[name].latent_space != space_name and catalog[name].task == "upscale")
     (wrong,) = mappings["SteppeLoadUpscaler"]().load(other, "auto")
     try:
@@ -140,6 +142,51 @@ def main() -> None:
         peak = torch.cuda.max_memory_allocated() / 2**30
         print(f"video 81 frames 480x832, spatial {spatial} temporal {temporal} window {window}: {tuple(upscaled['samples'].shape)}, {elapsed:.1f} s, peak {peak:.1f} GiB")
     del steppe_nodes
+
+
+def check_compile(mappings, upscale, latent: dict, model_name: str) -> None:
+    """
+    Loader `compile` input: same result as eager up to bfloat16 rounding; a failing compiler falls back to eager.
+    """
+    import comfy.model_management
+    import torch._dynamo
+
+    from ComfyUI_Steppe.steppe import acceleration
+
+    (eager,) = mappings["SteppeLoadUpscaler"]().load(model_name, "auto", False)
+    (reference,) = upscale.upscale(eager, latent, True, False, 0.9, 1.0, 0, 0)
+    (compiled,) = mappings["SteppeLoadUpscaler"]().load(model_name, "auto", True)
+    assert acceleration.is_compiled(compiled.upscaler.model)
+    timings = []
+    for _ in range(2):  # warm-up with compilation, then compiled
+        torch.cuda.synchronize()
+        start = time.perf_counter()
+        (result,) = upscale.upscale(compiled, latent, True, False, 0.9, 1.0, 0, 0)
+        torch.cuda.synchronize()
+        timings.append(time.perf_counter() - start)
+    difference = ((result["samples"] - reference["samples"]).abs().mean() / reference["samples"].abs().mean()).item()
+    assert difference < 0.03, difference
+    print(f"compile {model_name}: first {timings[0]:.1f} s, then {timings[1] * 1000:.0f} ms, relative difference {difference:.4f}")
+
+    torch._dynamo.reset()
+    original = acceleration.torch.compile
+    acceleration.torch.compile = lambda function, dynamic=None: original(function, backend=failing_backend)
+    try:
+        (broken,) = mappings["SteppeLoadUpscaler"]().load(model_name, "auto", True)
+        (result,) = upscale.upscale(broken, latent, True, False, 0.9, 1.0, 0, 0)
+    finally:
+        acceleration.torch.compile = original
+        torch._dynamo.reset()
+    assert not broken.upscaler.model._steppe_compile_state.enabled
+    assert torch.allclose(result["samples"], reference["samples"]), "eager fallback must match eager"
+    print("compile failure falls back to eager")
+    del eager, compiled, broken
+    comfy.model_management.unload_all_models()
+    comfy.model_management.soft_empty_cache()
+
+
+def failing_backend(graph, example_inputs):
+    raise RuntimeError("simulated compiler failure")
 
 
 def psnr(image: torch.Tensor, reference: torch.Tensor) -> float:

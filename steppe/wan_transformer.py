@@ -25,7 +25,14 @@ HFF_SCALE = 1000.0
 GUIDANCE_SCALE = 500.0
 MAX_NORM_GROUPS = 32
 TEMPORAL_KERNEL = 2
-TOKENS_PER_CHUNK = 65536
+# tokens per chunk of frames / band of rows of the attention, temporal convolution and feed forward
+TOKENS_PER_CHUNK = 16384
+# target tokens per chunk of frames streamed through all blocks (bounds the residual stream of long videos)
+STREAM_TOKENS_PER_CHUNK = 131072
+# memory estimate: band activations in units of TOKENS_PER_CHUNK * mlp_hidden, sampler bytes per latent value
+BAND_ACTIVATION_FACTOR = 3
+SAMPLER_BYTES_PER_VALUE_SINGLE_STEP = 12
+SAMPLER_BYTES_PER_VALUE_FLOW = 20
 
 RESIDUAL_STD_SPATIAL = (
     0.129, 0.221, 0.170, 0.153, 0.334, 0.249, 0.156, 0.212,
@@ -107,6 +114,21 @@ def from_residual(residual: torch.Tensor, latents_source: torch.Tensor) -> torch
     target_size = tuple(residual.shape[2:])
     base = align_source(latents_source.float(), target_size)
     return base + residual_scale(latents_source.shape, target_size, residual.device) * residual.float()
+
+
+def conv_rows(conv: nn.Conv2d, features: torch.Tensor, start: int, end: int) -> torch.Tensor:
+    """
+    Output rows [start, end) of a 3x3 convolution with padding 1 (exact, reads one halo row on each side).
+
+    args:
+        features: [N, C, H, W]
+    returns:
+        output: [N, C_out, end - start, W]
+    """
+    height = features.shape[2]
+    rows = features[:, :, max(0, start - 1) : min(height, end + 1)]
+    rows = functional.pad(rows, (0, 0, int(start == 0), int(end == height)))
+    return functional.conv2d(rows, conv.weight, conv.bias, padding=(0, 1))
 
 
 def make_group_norm(channels: int) -> nn.GroupNorm:
@@ -219,18 +241,44 @@ class SourceEncoder(nn.Module):
         returns:
             features: [B * T_hr, output_channels, H_hr, W_hr]
         """
+        spatial = tuple(target_size[1:]) != tuple(latents_source.shape[3:])
+        if spatial:
+            assert tuple(target_size[1:]) == (2 * latents_source.shape[3], 2 * latents_source.shape[4])
+        encoded = self.encode(latents_source, spatial)
+        return self.upsample_rows(encoded, latents_source.shape[0], target_size[0], spatial, 0, target_size[1])
+
+    def encode(self, latents_source: torch.Tensor, spatial: bool) -> torch.Tensor:
+        """
+        Source resolution part (group norms need whole frames).
+
+        args:
+            latents_source: [B, C, T_lr, H_lr, W_lr]
+        returns:
+            encoded: [B * T_lr, channels, H_lr, W_lr], input of `upsample_rows`
+        """
         batch_size, _, source_frames, source_height, source_width = latents_source.shape
-        target_frames, target_height, target_width = target_size
         folded = latents_source.permute(0, 2, 1, 3, 4).reshape(
             batch_size * source_frames, LATENT_CHANNELS, source_height, source_width
         )
         features = self.blocks(self.input_conv(folded))  # [B * T_lr, D, h, w]
-        if (target_height, target_width) != (source_height, source_width):
-            assert target_height == 2 * source_height and target_width == 2 * source_width
-            features = functional.pixel_shuffle(
-                self.spatial_upsample(functional.silu(self.spatial_norm(features))), 2
-            )
-        channels = features.shape[1]
+        return functional.silu(self.spatial_norm(features)) if spatial else features
+
+    def upsample_rows(
+        self, encoded: torch.Tensor, batch_size: int, target_frames: int, spatial: bool, start: int, end: int
+    ) -> torch.Tensor:
+        """
+        args:
+            encoded: [B * T_lr, channels, H_lr, W_lr], output of `encode`
+            start, end: target rows, even with spatial upsampling
+        returns:
+            features: [B * T_hr, output_channels, end - start, W_hr], rows [start, end) of `forward`
+        """
+        if spatial:
+            features = functional.pixel_shuffle(conv_rows(self.spatial_upsample, encoded, start // 2, end // 2), 2)
+        else:
+            features = encoded[:, :, start:end]
+        source_frames = features.shape[0] // batch_size
+        channels, target_height, target_width = features.shape[1:]
         if target_frames != source_frames:
             assert target_frames - 1 == 2 * (source_frames - 1)
             features = features.reshape(batch_size, source_frames, channels, target_height, target_width)
@@ -295,6 +343,16 @@ def shifted_window_mask(height: int, width: int, shift: int, device: torch.devic
     return region_windows[:, :, None] == region_windows[:, None, :]
 
 
+def rows_per_band(count: int, height: int, width: int) -> int:
+    """
+    returns:
+        rows per band, a multiple of WINDOW_SIZE, such that a band of `count` frames has about TOKENS_PER_CHUNK
+        tokens (at least one window row)
+    """
+    window_rows = max(1, TOKENS_PER_CHUNK // (count * width * WINDOW_SIZE))
+    return min(height, window_rows * WINDOW_SIZE)
+
+
 class TransformerBlock(nn.Module):
     """
     DiT style block with adaLN-zero modulation: (shifted) window self-attention, causal gated depthwise temporal
@@ -333,59 +391,72 @@ class TransformerBlock(nn.Module):
     def _spatial_attention(self, tokens: torch.Tensor, shift_mask: torch.Tensor | None) -> torch.Tensor:
         """
         args:
-            tokens: [N, H, W, D]
-            shift_mask: [windows, t, t], dtype: torch.bool, required for shifted blocks
+            tokens: [N, h, W, D], whole window rows, already cyclically shifted for shifted blocks
+            shift_mask: [windows, t, t] of these window rows, dtype: torch.bool, None for unshifted blocks
         returns:
-            attended: [N, H, W, D]
+            attended: [N, h, W, D]
         """
         count, height, width, dim = tokens.shape
-        if self.shift:
-            tokens = torch.roll(tokens, (-self.shift, -self.shift), dims=(1, 2))
         windows = window_partition(self.spatial_qkv(tokens))  # [N, windows, t, 3D]
         num_windows, window_tokens = windows.shape[1], windows.shape[2]
         qkv = windows.reshape(count * num_windows, window_tokens, 3, self.heads, self.head_dim).permute(
             2, 0, 3, 1, 4
         )
+        del windows
         qkv = torch.stack([self.query_norm(qkv[0]), self.key_norm(qkv[1]), qkv[2]])
         bias = self.relative_bias[:, self.relative_index].to(qkv.dtype)[None]  # [1, heads, t, t]
-        if self.shift:
+        if shift_mask is not None:
             bias = bias.masked_fill(~shift_mask[:, None], float("-inf"))  # [windows, heads, t, t]
             bias = bias.expand(count, -1, -1, -1, -1).reshape(
                 count * num_windows, self.heads, window_tokens, window_tokens
             )
         attended = functional.scaled_dot_product_attention(qkv[0], qkv[1], qkv[2], attn_mask=bias)
+        del qkv
         attended = attended.permute(0, 2, 1, 3).reshape(count, num_windows, window_tokens, dim)
-        attended = window_merge(self.spatial_output(attended), height, width)
-        if self.shift:
-            attended = torch.roll(attended, (self.shift, self.shift), dims=(1, 2))
-        return attended
+        return window_merge(self.spatial_output(attended), height, width)
 
-    def _temporal_mixing(self, tokens: torch.Tensor, num_frames: int) -> torch.Tensor:
+    def _temporal_mixing(
+        self, tokens: torch.Tensor, num_frames: int, previous: torch.Tensor | None
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """
         Causal gated depthwise temporal convolution: out_t = W_o (silu(g_t) * sum_k w_k * v_{t - k}).
 
         args:
-            tokens: [B * T, H, W, D]
+            tokens: [B * T, h, W, D]
+            previous: [B, k - 1, h, W, D], values v of the frames before the first one, None = zeros (clip start)
         returns:
-            mixed: [B * T, H, W, D]
+            mixed: [B * T, h, W, D]
+            previous: [B, k - 1, h, W, D], values v of the last frames, for the next frames
         """
         count, height, width, dim = tokens.shape
         batch_size = count // num_frames
         gate, value = (
             self.temporal_input(tokens).reshape(batch_size, num_frames, height, width, 2 * dim).chunk(2, dim=-1)
         )
-        padded = functional.pad(value, (0, 0, 0, 0, 0, 0, TEMPORAL_KERNEL - 1, 0))  # [B, T + k - 1, H, W, D]
+        if previous is None:
+            previous = value.new_zeros(batch_size, TEMPORAL_KERNEL - 1, height, width, dim)
+        padded = torch.cat([previous, value], dim=1)  # [B, T + k - 1, h, W, D]
+        del value
         mixed = sum(
             self.temporal_weight[offset]
             * padded[:, TEMPORAL_KERNEL - 1 - offset : TEMPORAL_KERNEL - 1 - offset + num_frames]
             for offset in range(TEMPORAL_KERNEL)
         )
+        previous = padded[:, padded.shape[1] - (TEMPORAL_KERNEL - 1) :].clone()
+        del padded
         mixed = (functional.silu(gate) * mixed).reshape(count, height, width, dim)
-        return self.temporal_output(mixed)
+        return self.temporal_output(mixed), previous
 
-    def _feed_forward(self, tokens: torch.Tensor) -> torch.Tensor:
-        hidden = self.feed_forward_input(tokens).permute(0, 3, 1, 2)  # [N, F, H, W]
-        hidden = self.feed_forward_conv(hidden).permute(0, 2, 3, 1)
+    def _feed_forward(self, tokens: torch.Tensor, crop: tuple[int, int] = (0, 0)) -> torch.Tensor:
+        """
+        args:
+            tokens: [N, h, W, D], including `crop` = (top, bottom) halo rows for the 3x3 convolution
+        returns:
+            output: [N, h - top - bottom, W, D]
+        """
+        hidden = self.feed_forward_input(tokens).permute(0, 3, 1, 2)  # [N, F, h, W]
+        hidden = self.feed_forward_conv(hidden)
+        hidden = hidden[:, :, crop[0] : hidden.shape[2] - crop[1]].permute(0, 2, 3, 1)
         return self.feed_forward_output(functional.gelu(hidden, approximate="tanh"))
 
     def forward(
@@ -394,37 +465,78 @@ class TransformerBlock(nn.Module):
         condition: torch.Tensor,
         num_frames: int,
         shift_mask: torch.Tensor | None,
-    ) -> torch.Tensor:
+        temporal: bool,
+        previous: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
         """
-        Updates the tokens in place, chunk by chunk.
+        Updates the tokens in place, chunk by chunk: spatial attention and feed forward in chunks of frames and
+        bands of rows (exact: attention bands are whole window rows, feed forward bands read one halo row on each
+        side for the depthwise convolution), the temporal convolution in chunks of rows. A clip can also be fed in
+        consecutive chunks of frames (exact, the temporal convolution is causal): `previous` carries the temporal
+        state from one chunk to the next.
 
         args:
-            tokens: [B * T, H, W, D]
+            tokens: [B * T, H, W, D], T frames of the clip
             condition: [B * T, condition_dim]
             num_frames: T
             shift_mask: [windows, t, t], dtype: torch.bool
+            temporal: the clip has more than one frame (single frames skip the temporal convolution)
+            previous: [B, k - 1, H, W, D], temporal state after the previous chunk, None at the clip start
         returns:
             tokens: [B * T, H, W, D]
+            previous: [B, k - 1, H, W, D] temporal state for the next chunk, None if not temporal
         """
         count, height, width, _ = tokens.shape
         modulation = self.modulation(condition)[:, None, None, :].chunk(9, dim=-1)  # 9 x [N, 1, 1, D]
         shift_a, scale_a, gate_a, shift_t, scale_t, gate_t, shift_f, scale_f, gate_f = modulation
         frames_per_chunk = max(1, TOKENS_PER_CHUNK // (height * width))
-        for start in range(0, count, frames_per_chunk):
-            part = slice(start, start + frames_per_chunk)
-            modulated = self.norm(tokens[part]) * (1 + scale_a[part]) + shift_a[part]
-            tokens[part] += gate_a[part] * self._spatial_attention(modulated, shift_mask)
-        if num_frames > 1:
+        band_rows = rows_per_band(min(count, frames_per_chunk), height, width)
+        columns = width // WINDOW_SIZE
+        for first in range(0, count, frames_per_chunk):
+            part = slice(first, first + frames_per_chunk)
+            frames = tokens[part]
+            for start in range(0, height, band_rows):
+                end = min(height, start + band_rows)
+                if self.shift:
+                    rows = (torch.arange(start, end, device=tokens.device) + self.shift) % height
+                    band = torch.roll(frames.index_select(1, rows), -self.shift, dims=2)
+                    mask = shift_mask[start // WINDOW_SIZE * columns : end // WINDOW_SIZE * columns]
+                    attended = self._spatial_attention(self.norm(band) * (1 + scale_a[part]) + shift_a[part], mask)
+                    frames.index_add_(1, rows, gate_a[part] * torch.roll(attended, self.shift, dims=2))
+                else:
+                    band = frames[:, start:end]
+                    band += gate_a[part] * self._spatial_attention(
+                        self.norm(band) * (1 + scale_a[part]) + shift_a[part], None
+                    )
+        next_previous = None
+        if temporal:
+            next_previous = tokens.new_empty(count // num_frames, TEMPORAL_KERNEL - 1, height, width, tokens.shape[3])
             rows_per_chunk = max(1, TOKENS_PER_CHUNK // (count * width))
             for start in range(0, height, rows_per_chunk):
                 rows = slice(start, start + rows_per_chunk)
                 modulated = self.norm(tokens[:, rows]) * (1 + scale_t) + shift_t
-                tokens[:, rows] += gate_t * self._temporal_mixing(modulated, num_frames)
-        for start in range(0, count, frames_per_chunk):
-            part = slice(start, start + frames_per_chunk)
-            modulated = self.norm(tokens[part]) * (1 + scale_f[part]) + shift_f[part]
-            tokens[part] += gate_f[part] * self._feed_forward(modulated)
-        return tokens
+                mixed, next_previous[:, :, rows] = self._temporal_mixing(
+                    modulated, num_frames, None if previous is None else previous[:, :, rows]
+                )
+                tokens[:, rows] += gate_t * mixed
+                del mixed, modulated
+        for first in range(0, count, frames_per_chunk):
+            part = slice(first, first + frames_per_chunk)
+            frames = tokens[part]
+            previous_row = None  # last row of the previous band before its update (top halo)
+            for start in range(0, height, band_rows):
+                end = min(height, start + band_rows)
+                halo_end = min(height, end + 1)
+                band = frames[:, start:halo_end]
+                if previous_row is not None:
+                    band = torch.cat([previous_row, band], dim=1)
+                crop = (int(previous_row is not None), halo_end - end)
+                output = self._feed_forward(self.norm(band) * (1 + scale_f[part]) + shift_f[part], crop)
+                del band
+                previous_row = frames[:, end - 1 : end].clone() if end < height else None
+                frames[:, start:end] += gate_f[part] * output
+                del output
+        return tokens, next_previous
 
 
 class SteppeWanTransformer(nn.Module):
@@ -454,6 +566,24 @@ class SteppeWanTransformer(nn.Module):
     @property
     def dtype(self) -> torch.dtype:
         return self.input_conv.weight.dtype
+
+    def activation_bytes(self, num_frames: int, height: int, width: int, temporal: bool) -> int:
+        """
+        returns:
+            rough peak activation memory in bytes of upscaling one sample to a [T, H, W] target latent grid: the
+            residual stream of one chunk of frames, the temporal state of every block, the activations of one band
+            of rows and float32 latents of the sampler
+        """
+        element_size = torch.finfo(self.dtype).bits // 8
+        frame_tokens = height * width
+        target_per_source = 2 if temporal else 1
+        chunk_frames = max(1, STREAM_TOKENS_PER_CHUNK // (frame_tokens * target_per_source)) * target_per_source
+        stream_tokens = min(num_frames, chunk_frames) * frame_tokens
+        state_tokens = len(self.blocks) * (TEMPORAL_KERNEL - 1) * frame_tokens if num_frames > 1 else 0
+        band = BAND_ACTIVATION_FACTOR * min(stream_tokens, TOKENS_PER_CHUNK) * self.config.mlp_hidden
+        sampler_bytes = SAMPLER_BYTES_PER_VALUE_SINGLE_STEP if self.guided else SAMPLER_BYTES_PER_VALUE_FLOW
+        sampler = sampler_bytes * num_frames * frame_tokens * LATENT_CHANNELS
+        return element_size * ((stream_tokens + state_tokens) * self.config.width + band) + sampler
 
     def from_residual(self, residual: torch.Tensor, latents_source: torch.Tensor) -> torch.Tensor:
         """
@@ -485,21 +615,103 @@ class SteppeWanTransformer(nn.Module):
         returns:
             velocity: [B, C, T, H, W] (noise - residual), dtype: model dtype
         """
-        condition = self.conditioning(sigmas, hff, hff_mask, guidance)
+        condition = self.conditioning(sigmas, hff, hff_mask, guidance)  # [B, D_c]
         batch_size, channels, num_frames, height, width = noisy_residual.shape
-        condition = condition.repeat_interleave(num_frames, dim=0)  # [B * T, D_c]
-        latents_aligned = align_source(latents_source, (num_frames, height, width))
-        stacked = torch.cat([noisy_residual, latents_aligned.to(noisy_residual.dtype)], dim=1)
-        folded = stacked.permute(0, 2, 1, 3, 4).reshape(batch_size * num_frames, 2 * channels, height, width)
-        features = self.input_conv(folded)  # [B * T, D, H, W]
-        features = features + self.source_encoder(latents_source.to(features.dtype), (num_frames, height, width))
-        frame_indices = torch.arange(num_frames, device=features.device).repeat(batch_size)
-        frame_embedding = self.frame_projection(sinusoidal_embedding(frame_indices, 1.0).to(features.dtype))
-        tokens = (features.permute(0, 2, 3, 1) + frame_embedding[:, None, None, :]).contiguous()  # [B * T, H, W, D]
-        del features, stacked, folded, latents_aligned
-        shift_mask = shifted_window_mask(height, width, WINDOW_SIZE // 2, tokens.device)
-        for block in self.blocks:
-            tokens = block(tokens, condition, num_frames, shift_mask)
+        source_frames = latents_source.shape[2]
+        temporal = num_frames != source_frames
+        spatial = (height, width) != tuple(latents_source.shape[3:])
+        if spatial:
+            assert (height, width) == (2 * latents_source.shape[3], 2 * latents_source.shape[4])
+        latents_source = latents_source.to(noisy_residual.dtype)
+        shift_mask = shifted_window_mask(height, width, WINDOW_SIZE // 2, noisy_residual.device)
+        velocity = noisy_residual.new_empty(batch_size, num_frames, height, width, channels)
+        previous = [None] * len(self.blocks)
+        target_per_source = 2 if temporal else 1
+        chunk = max(1, STREAM_TOKENS_PER_CHUNK // (batch_size * height * width * target_per_source))
+        for first in range(0, source_frames, chunk):
+            last = min(source_frames, first + chunk)
+            # target frames of source frames [first, last): target frame j <- source frame ceil(j / 2)
+            target_first = max(0, 2 * first - 1) if temporal else first
+            target_last = 2 * last - 1 if temporal else last
+            count = target_last - target_first
+            tokens = self._embed(
+                noisy_residual[:, :, target_first:target_last], latents_source, first, last, target_first, spatial, temporal
+            )
+            chunk_condition = condition.repeat_interleave(count, dim=0)  # [B * T_chunk, D_c]
+            for index, block in enumerate(self.blocks):
+                tokens, previous[index] = block(
+                    tokens, chunk_condition, count, shift_mask, num_frames > 1, previous[index]
+                )
+            velocity[:, target_first:target_last] = self._project(tokens, chunk_condition).reshape(
+                batch_size, count, height, width, channels
+            )
+            del tokens
+        return velocity.permute(0, 4, 1, 2, 3)
+
+    def _embed(
+        self,
+        noisy_residual: torch.Tensor,
+        latents_source: torch.Tensor,
+        first: int,
+        last: int,
+        target_first: int,
+        spatial: bool,
+        temporal: bool,
+    ) -> torch.Tensor:
+        """
+        Input tokens of the target frames of source frames [first, last), in bands of rows. With temporal upsampling
+        the source frame before `first` is encoded again (its features feed the temporal phases) and dropped.
+
+        args:
+            noisy_residual: [B, C, T_chunk, H, W], the target frames of the chunk
+            latents_source: [B, C, T_lr, H_lr, W_lr], the whole clip
+            target_first: index of the first target frame of the chunk in the clip
+        returns:
+            tokens: [B * T_chunk, H, W, D]
+        """
+        batch_size, channels, count, height, width = noisy_residual.shape
+        source_first = max(0, first - 1) if temporal else first
+        source = latents_source[:, :, source_first:last]
+        extra = first - source_first  # leading target frames to drop (0 or 1)
+        source_targets = count + extra
+        aligned = align_source(source, (source_targets, height, width))[:, :, extra:]
+        stacked = torch.cat([noisy_residual, aligned], dim=1)
+        folded = stacked.permute(0, 2, 1, 3, 4).reshape(batch_size * count, 2 * channels, height, width)
+        del aligned, stacked
+        encoded = self.source_encoder.encode(source, spatial)
+        frame_indices = torch.arange(target_first, target_first + count, device=folded.device).repeat(batch_size)
+        frame_embedding = self.frame_projection(sinusoidal_embedding(frame_indices, 1.0).to(folded.dtype))
+        tokens = folded.new_empty(batch_size * count, height, width, self.config.width)
+        band_rows = rows_per_band(batch_size * count, height, width)
+        for start in range(0, height, band_rows):
+            end = min(height, start + band_rows)
+            features = conv_rows(self.input_conv, folded, start, end)  # [B * T_chunk, D, rows, W]
+            upsampled = self.source_encoder.upsample_rows(encoded, batch_size, source_targets, spatial, start, end)
+            upsampled = upsampled.reshape(batch_size, source_targets, *upsampled.shape[1:])[:, extra:]
+            features += upsampled.reshape(batch_size * count, *upsampled.shape[2:])
+            del upsampled
+            tokens[:, start:end] = features.permute(0, 2, 3, 1) + frame_embedding[:, None, None, :]
+        return tokens
+
+    def _project(self, tokens: torch.Tensor, condition: torch.Tensor) -> torch.Tensor:
+        """
+        Modulated output projection in chunks of frames and bands of rows.
+
+        args:
+            tokens: [N, H, W, D]
+            condition: [N, D_c]
+        returns:
+            velocity: [N, H, W, C]
+        """
+        count, height, width, _ = tokens.shape
         shift, scale = self.output_modulation(condition)[:, None, None, :].chunk(2, dim=-1)
-        velocity = self.output(self.output_norm(tokens) * (1 + scale) + shift)  # [B * T, H, W, C]
-        return velocity.reshape(batch_size, num_frames, height, width, channels).permute(0, 4, 1, 2, 3)
+        velocity = tokens.new_empty(count, height, width, LATENT_CHANNELS)
+        frames_per_chunk = max(1, TOKENS_PER_CHUNK // (height * width))
+        band_rows = rows_per_band(min(count, frames_per_chunk), height, width)
+        for first in range(0, count, frames_per_chunk):
+            part = slice(first, first + frames_per_chunk)
+            for start in range(0, height, band_rows):
+                rows = slice(start, start + band_rows)
+                modulated = self.output_norm(tokens[part, rows]) * (1 + scale[part]) + shift[part]
+                velocity[part, rows] = self.output(modulated)
+        return velocity
