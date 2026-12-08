@@ -5,6 +5,7 @@ Usage: python tests/test_h3_video.py --comfyui /path/to/ComfyUI
 
 import argparse
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
@@ -52,20 +53,24 @@ def main() -> None:
         hook.remove()
         print(f"{name}: passed spatial, temporal and joint upscaling, including windowed sampling")
 
-    # A padded rectangular grid exercises interior seams, the shifted corner that wraps
-    # both axes, and the first/last temporal phases. Force the CPU backing store on this small clip.
+    # A padded rectangular grid exercises interior seams, the shifted corner that wraps both axes, rows whose
+    # feed-forward waits for the next band, and the first/last temporal phases. Every memory plan must match the
+    # whole grid pass: offloaded minimal tiles ("tiled" with no workspace) and device bands of 8 x 8 tiles.
     torch.backends.cudnn.allow_tf32 = False
     torch.backends.cuda.matmul.allow_tf32 = False
     network_module = sys.modules[type(model.upscaler.model).__module__]
     tiled_loader = loader.INPUT_TYPES()["optional"]["h3_tiling"][1]
     assert tiled_loader["default"] == "auto"
-    with patch.object(network_module, "TILE_TOKENS", 128), patch.object(network_module, "MAX_DEVICE_STREAM_BYTES", 0):
-        upscaler_node = mappings["SteppeUpscaleLatent"]()
-        for variant in ("base", "4step"):
-            name = f"steppe_h3_video_259M_{variant}.safetensors"
-            outputs = {}
-            for tiling in ("full", "tiled"):
-                (loaded,) = loader.load(name, "float32", h3_tiling=tiling)
+    banded = network_module.TilePlan(offload=False, band_rows=8, tile_columns=8, feed_forward_frames=3)
+    upscaler_node = mappings["SteppeUpscaleLatent"]()
+    for variant in ("base", "4step"):
+        name = f"steppe_h3_video_259M_{variant}.safetensors"
+        outputs = {}
+        for tiling in ("full", "tiled", "banded"):
+            (loaded,) = loader.load(name, "float32", h3_tiling="auto" if tiling == "banded" else tiling)
+            network = loaded.upscaler.model
+            plan_patch = patch.object(network, "plan", lambda *args: banded) if tiling == "banded" else nullcontext()
+            with plan_patch, patch.object(network_module, "TILED_WORKSPACE_BYTES", 0):
                 for spatial, temporal in ((True, True), (False, True), (True, False)):
                     (result,) = upscaler_node.upscale(loaded, {"samples": source}, spatial, temporal, 0.9, 1.8, 2, 5)
                     key = (spatial, temporal)
@@ -73,7 +78,7 @@ def main() -> None:
                         outputs[key] = result["samples"].cpu()
                     else:
                         torch.testing.assert_close(result["samples"].cpu(), outputs[key], rtol=0.001, atol=0.0003)
-            print(f"{name}: FP32 tiled/full parity in all three upscale modes")
+        print(f"{name}: FP32 tiled/banded/full parity in all three upscale modes")
 
 
 if __name__ == "__main__":

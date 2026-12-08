@@ -20,8 +20,10 @@ import torch.nn as nn
 
 logger = logging.getLogger("steppe")
 
-# per band methods of the transformer blocks of every network (FLUX.2 / translator, Wan 2.1)
-COMPILED_METHODS = ("_attention", "_spatial_attention", "_temporal_mixing", "_feed_forward")
+# per band methods of the transformer blocks of every network (FLUX.2 / translator, Wan 2.1, H3 video)
+COMPILED_METHODS = (
+    "_attention", "_spatial_attention", "_temporal_mixing", "_feed_forward", "_spatiotemporal_attention",
+)
 
 
 class CompileState:

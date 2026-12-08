@@ -12,22 +12,11 @@
 > ### New in 1.4.0 · MiniMax-H3 video
 > Upscale resolution, frame rate, or both using the base or four-step model. The loader downloads the selected weights on first use. [H3 video setup and example](#minimax-h3-video-in-140)
 
-> ### Low VRAM and speed improvements in 1.3.0
-> The networks now run in bands of rows, and Wan 2.1 videos stream through the network in chunks of frames: the same
-> result as before with a fraction of the memory, and a bit faster. A 2048 → 4096 upscale (FLUX.2 VAE, the second
-> step of the 4x example workflows) needs 0.7 GB instead of 4.6 GB, so it no longer spills into system memory on
-> 6-8 GB GPUs, where that can make it take minutes. An 8192 px output fits in about 2.6 GB. New loader option **compile**
-> (`torch.compile`) for about 20% more speed.
->
-> | 1-step 200M models, RTX 5090 | 1.2.0 | 1.3.0 | 1.3.0 + compile |
-> |---|---|---|---|
-> | FLUX.2, 1024 → 2048 | 213 ms, 1.14 GB | 181 ms, 0.38 GB | 142 ms |
-> | FLUX.2, 2048 → 4096 | 821 ms, 4.58 GB | 727 ms, 0.72 GB | 610 ms |
-> | Wan 2.1, 2048 → 4096 | 748 ms, 4.92 GB | 646 ms, 0.72 GB | 539 ms |
-> | Wan 2.1 video, 81 frames 480x832 → 161 frames 960x1664 | 3.65 s, 8.51 GB | 2.98 s, 1.12 GB | 2.57 s |
->
-> Peak activation memory, without the model weights (0.4 GB). The H3 → FLUX.2 translator uses the same network and
-> gets the same savings.
+> ### Faster H3 video in 1.4.1
+> H3 video upscaling is about 4x faster: the 2x space and frame rate upscale of the example workflow takes 3.3 s
+> instead of 13.5 s on an RTX 5090. **h3_tiling = auto** now fits each pass to the free VRAM and keeps the
+> activations in system RAM only when they do not fit. **compile** now works for H3 video models.
+> [Memory and speed](#minimax-h3-video-in-140)
 
 **Steppe** is a family of *generative latent upscalers*: small generative models trained only for upscaling, which
 run directly on VAE latents. The upscaled latent is **decoded straight by the VAE**: no second sampling pass of the
@@ -72,18 +61,24 @@ Leave **steps** at 0 for the model default. The base uses 30 Euler steps at shif
 defaults to four uniform Euler steps and also supports one, two or three. The benchmark uses null HFF,
 guidance 1 and noise scale 1. Set HFF to `-1` for null conditioning.
 
-**Low VRAM.** Leave **h3_tiling** on **auto** in **Load Steppe Upscaler** to tile large latent grids.
-Choose **tiled** to force spatial tiling or **full** to run the whole grid on the accelerator. Each
-attention tile sees every frame in the current clip or temporal window. Large clips keep their intermediate
-features in system RAM, which saves VRAM and increases transfer time.
+**Memory and speed.** **h3_tiling** in **Load Steppe Upscaler** sets how the network uses VRAM. Every setting gives
+the same result, and every attention tile sees all frames of the clip or temporal window.
 
-| Four-step H3 video upscale | Full | Auto |
-|---|---:|---:|
-| 384 × 544, 124 frames → 768 × 1088, 243 frames | 6.34 GiB | 0.73 GiB |
-| Second spatial pass → 1536 × 2176, 243 frames | 22.47 GiB | 1.08 GiB |
+- **auto** (default) plans each pass for the free VRAM: the whole latent grid at once when it fits, otherwise bands of
+  rows over all frames (within a few percent of the whole grid speed). Only when the intermediate features do not fit
+  in VRAM do they move to system RAM, which is slower (PCIe transfers).
+- **tiled**: lowest VRAM. The intermediate features stay in system RAM and small tiles run on the GPU.
+- **full**: the whole grid at once, most VRAM.
 
-Peak PyTorch GPU allocation on an RTX 5090 with BF16 weights, batch one, and seeded test latents.
-The figures include the upscaler weights and sampler. VAE encoding and decoding are separate.
+| Four-step H3 video upscale, RTX 5090 | full | auto, 8 GB free | auto, 4 GB free | tiled |
+|---|---:|---:|---:|---:|
+| 384 × 544, 124 frames → 768 × 1088, 243 frames | 3.3 s, 4.9 GiB | 3.3 s, 4.9 GiB | 3.5 s, 2.6 GiB | 4.6 s, 1.1 GiB |
+| Second spatial pass → 1536 × 2176, 243 frames | 12.7 s, 17.1 GiB | 13.6 s, 5.4 GiB | 13.4 s, 3.0 GiB | 16.9 s, 1.9 GiB |
+
+Time and peak PyTorch GPU allocation with BF16 weights, batch one and seeded test latents, including the upscaler
+weights and sampler; the 8 and 4 GB columns limit the memory that auto plans for. VAE encoding and decoding are separate.
+1.4.0 took 13.3 s and 51 s for these upscales in auto (5.0 s and 30 s in full). **compile** makes the network about
+20% faster.
 
 ### Latent translator (experimental)
 
@@ -141,7 +136,7 @@ The FLUX.2 models upscale images only (no `temporal`).
 
 | node | what it does |
 |---|---|
-| **Load Steppe Upscaler** | Loads a model and downloads released models if missing. `dtype`: auto (bfloat16 where supported) or float32. `compile`: `torch.compile` the network, about 20% faster after a few seconds of compilation on the first run and on new resolutions; needs Triton, falls back to normal mode otherwise. |
+| **Load Steppe Upscaler** | Loads a model and downloads released models if missing. `dtype`: auto (bfloat16 where supported) or float32. `compile`: `torch.compile` the network, about 20% faster after a few seconds of compilation on the first run and on new resolutions; needs Triton, falls back to normal mode otherwise. `h3_tiling` (H3 video models): auto, tiled (lowest VRAM) or full, see [Memory and speed](#minimax-h3-video-in-140). |
 | **Steppe Upscale Latent** | Upscales a `LATENT`: `spatial` 2x resolution, `temporal` 2x frame rate (Wan 2.1 and H3 video), `hff`, `guidance`, `steps` (0 = recommended), `seed`. |
 | **Steppe Upscale Latent (Advanced)** | Adds `negative_hff`, `shift`, `noise_scale` and temporal windows for long videos. |
 | **Steppe Measure HFF** | The hff value of an image, e.g. to match the sharpness of a reference. |

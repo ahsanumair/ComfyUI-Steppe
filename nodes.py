@@ -190,8 +190,10 @@ class SteppeLoadUpscaler:
                 "h3_tiling": (
                     ["auto", "tiled", "full"],
                     {"default": "auto", "tooltip": (
-                        "H3 video spatial tiling. Auto tiles large latent grids. Tiled forces the low-VRAM path. "
-                        "Full uses more VRAM. Each tile sees all frames in the current temporal window."
+                        "H3 video memory use. Auto fits the free VRAM: the whole grid when it fits, otherwise row "
+                        "bands, and the activations in system RAM only when they do not fit in VRAM. Tiled: lowest "
+                        "VRAM, activations in system RAM (slower). Full: the whole grid at once (most VRAM). Same "
+                        "result in every mode; each tile sees all frames in the current temporal window."
                     )},
                 ),
             },
@@ -202,6 +204,7 @@ class SteppeLoadUpscaler:
         upscaler = load_upscaler_file(path, resolve_dtype(dtype))
         if isinstance(upscaler.model, H3VideoUpscalerTransformer):
             upscaler.model.tiling = h3_tiling
+            upscaler.model.free_memory = comfy.model_management.get_free_memory
         if compile:
             compile_network(upscaler.model)
         entry = catalog.CATALOG_BY_FILE_NAME.get(model_name)

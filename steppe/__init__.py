@@ -27,7 +27,7 @@ from .model import ModelInfo, SteppeUpscaler, load_upscaler, load_upscaler_file
 from .sampling import UpscaleSettings
 from .translation import SteppeTranslator, TranslateSettings, load_translator, load_translator_file
 
-__version__ = "1.4.0"
+__version__ = "1.4.1"
 
 __all__ = [
     "CATALOG",
