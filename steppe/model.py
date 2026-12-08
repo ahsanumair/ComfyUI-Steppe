@@ -15,16 +15,20 @@ from safetensors.torch import load_file
 
 from . import catalog
 from .flux_transformer import SteppeFluxTransformer, parse_config
+from .h3_video_transformer import H3VideoConfig, H3VideoUpscalerTransformer
 from .latent_spaces import LatentSpace, get_latent_space
 from .sampling import UpscalerNetwork, UpscaleSettings, upscale_latents
 from .wan_transformer import SteppeWanTransformer, WanTransformerConfig
 
 FORMAT_KEY = "steppe.format"
 FORMAT_VERSION = "1"
+KIND_MULTISTEP = "multistep_student"
 KIND_FLOW = "flow"
 KIND_SINGLE_STEP = "single_step"
 # STDev architecture name -> (latent space, kind); Wan files without `architecture` are flow models
 DEVELOPMENT_ARCHITECTURES = {
+    "H3VideoUpscalerTransformer": ("h3_video", KIND_FLOW),
+    "H3VideoMultistepStudentTransformer": ("h3_video", KIND_MULTISTEP),
     "WanUpscalerTransformer": ("wan_2_1", KIND_FLOW),
     "WanStudentTransformer": ("wan_2_1", KIND_SINGLE_STEP),
     "FluxUpscalerTransformer": ("flux_2", KIND_FLOW),
@@ -37,7 +41,7 @@ DEVELOPMENT_TRANSLATORS = {
 }
 DEFAULT_DEVELOPMENT_ARCHITECTURE = {"wan_2_1": "WanUpscalerTransformer"}
 # recommended (steps, shift) of the multi step flow models per latent space
-RECOMMENDED_SAMPLERS = {"wan_2_1": (20, 4.0), "flux_2": (30, 2.0)}
+RECOMMENDED_SAMPLERS = {"wan_2_1": (20, 4.0), "flux_2": (30, 2.0), "h3_video": (30, 2.0)}
 
 
 @dataclass(frozen=True)
@@ -162,8 +166,16 @@ class SteppeUpscaler:
             spatial only models
         """
         steps, shift = RECOMMENDED_SAMPLERS[self.info.latent_space]
+        h3_video = self.info.latent_space == "h3_video"
+        if self.info.kind == KIND_MULTISTEP:
+            steps, shift = 4, 1.0
+            if settings.steps is not None and settings.steps not in (1, 2, 3, 4):
+                raise ValueError("The H3 distilled model supports 1 to 4 Euler steps")
+            if settings.shift not in (None, 1.0):
+                raise ValueError("The H3 distilled model uses uniform Euler steps (shift 1)")
         return replace(
             settings,
+            noise_scale=1.0 if h3_video and settings.noise_scale is None else settings.noise_scale,
             steps=steps if settings.steps is None else settings.steps,
             shift=shift if settings.shift is None else settings.shift,
             temporal=settings.temporal and self.supports_temporal,
@@ -197,6 +209,10 @@ class SteppeUpscaler:
 
 def build_model(info: ModelInfo) -> UpscalerNetwork:
     guided = info.kind == KIND_SINGLE_STEP
+    if info.latent_space == "h3_video":
+        if info.kind not in (KIND_FLOW, KIND_MULTISTEP):
+            raise ValueError(f"Unsupported H3 video model kind: {info.kind}")
+        return H3VideoUpscalerTransformer(H3VideoConfig(**info.config), guided=info.kind == KIND_MULTISTEP)
     if info.latent_space == "wan_2_1":
         return SteppeWanTransformer(WanTransformerConfig(**info.config), guided=guided)
     if info.latent_space == "flux_2":
@@ -215,8 +231,13 @@ def load_upscaler_file(path: str, dtype: torch.dtype = torch.bfloat16) -> Steppe
     if info.is_translator:
         raise ValueError(f"{path} is a Steppe latent translator, load it with load_translator / 'Load Steppe Translator'")
     model = build_model(info)
-    model.load_state_dict(load_file(path))
-    model = model.to(dtype).eval().requires_grad_(False)
+    state = load_file(path)
+    model = model.to(dtype)
+    if isinstance(model, H3VideoUpscalerTransformer):
+        model.residual_mean = model.residual_mean.float()
+        model.residual_std = model.residual_std.float()
+    model.load_state_dict(state)
+    model.eval().requires_grad_(False)
     return SteppeUpscaler(model, info)
 
 

@@ -5,17 +5,18 @@ distilled student, cropped and denormalized. Long videos can be processed in ove
 """
 
 from dataclasses import dataclass, replace
-from typing import Callable
+from typing import Callable, NamedTuple
 
 import torch
 import torch.nn.functional as functional
 
 from .flux_transformer import WINDOW_SIZE as FLUX_WINDOW_SIZE
 from .flux_transformer import SteppeFluxTransformer
+from .h3_video_transformer import H3_LATENTS_PER_CHUNK, H3VideoUpscalerTransformer
 from .latent_spaces import LatentSpace
 from .wan_transformer import WINDOW_SIZE, SteppeWanTransformer
 
-UpscalerNetwork = SteppeWanTransformer | SteppeFluxTransformer
+UpscalerNetwork = SteppeWanTransformer | SteppeFluxTransformer | H3VideoUpscalerTransformer
 assert FLUX_WINDOW_SIZE == WINDOW_SIZE
 
 NOISE_SCALE_SPATIAL = 1.0
@@ -26,20 +27,20 @@ STUDENT_SIGMA = 1.0
 @dataclass(frozen=True)
 class UpscaleSettings:
     """
-    hff: target high frequency feature (sharpness, [0...1]); None = null embedding, the model decides itself.
+    hff: target high frequency feature (sharpness, [0...1]); -1 or None selects the null embedding.
     guidance: classifier free guidance scale for multi step models (positive hff vs negative hff), distilled
-        guidance input for single step models; 1 = no guidance.
+        guidance input for distilled models; 1 = no guidance.
     negative_hff: hff of the negative guidance branch of multi step models; None = null embedding.
     steps, shift: Euler steps and SD3 sigma shift of multi step models (ignored by single step models); None = the
         recommended values of the model (`SteppeUpscaler.resolve_settings`).
-    noise_scale: initial noise temperature; None = 1.0 with spatial upscaling, 0.8 for temporal only.
+    noise_scale: initial noise temperature; None = 1.0, or 0.8 for Wan temporal only.
     temporal_window: new source latent frames per window, 0 = the whole clip at once.
     temporal_context: source latent frames of overlap before every window after the first, >= 1.
     """
 
     spatial: bool = True
     temporal: bool = False
-    hff: float | None = 0.9
+    hff: float | None = -1.0
     guidance: float = 1.0
     negative_hff: float | None = None
     steps: int | None = None
@@ -60,13 +61,22 @@ def shift_sigmas(sigmas: torch.Tensor, shift: float) -> torch.Tensor:
     return shift * sigmas / (1.0 + (shift - 1.0) * sigmas)
 
 
-def target_size_of(source_size: tuple[int, int, int], spatial: bool, temporal: bool) -> tuple[int, int, int]:
+def target_frame_count(frames: int, temporal: bool, h3_video: bool) -> int:
+    if h3_video:
+        if frames != 1 and (frames - 2) % H3_LATENTS_PER_CHUNK:
+            raise ValueError(f"H3 video expects 2 + 5n source latent frames, got {frames}")
+        if temporal and frames < 7:
+            raise ValueError("H3 frame-rate upscaling requires at least 7 source latents (22 pixel frames)")
+        return 2 * frames - 2 if temporal else frames
+    return 2 * frames - 1 if temporal else frames
+
+
+def target_size_of(
+    source_size: tuple[int, int, int], spatial: bool, temporal: bool, h3_video: bool = False
+) -> tuple[int, int, int]:
     frames, height, width = source_size
-    if temporal:
-        frames = 1 + 2 * (frames - 1)
-    if spatial:
-        height, width = 2 * height, 2 * width
-    return frames, height, width
+    scale = 2 if spatial else 1
+    return target_frame_count(frames, temporal, h3_video), height * scale, width * scale
 
 
 def pad_to_window_grid(latents: torch.Tensor, spatial: bool) -> torch.Tensor:
@@ -92,14 +102,41 @@ def count_model_passes(model: UpscalerNetwork, settings: UpscaleSettings) -> int
         network evaluations per sample and temporal window
     """
     if model.guided:
-        return 1
+        return settings.steps if isinstance(model, H3VideoUpscalerTransformer) else 1
     return settings.steps * (2 if settings.guidance != 1.0 else 1)
 
 
-def count_temporal_windows(source_frames: int, settings: UpscaleSettings) -> int:
-    if settings.temporal_window <= 0 or source_frames <= settings.temporal_window:
-        return 1
-    return 1 + -(-(source_frames - settings.temporal_window) // settings.temporal_window)
+class TemporalWindow(NamedTuple):
+    source: slice
+    target: slice
+    keep_from: int
+
+
+def temporal_windows(frames: int, settings: UpscaleSettings, h3_video: bool) -> list[TemporalWindow]:
+    """Map each source window to its position in the full noise tensor and trim overlapping output."""
+    target_frames = target_frame_count(frames, settings.temporal, h3_video)
+    window = settings.temporal_window
+    if window <= 0 or frames <= window:
+        return [TemporalWindow(slice(0, frames), slice(0, target_frames), 0)]
+
+    context = max(1, settings.temporal_context)
+    ends = range(window, frames, window)
+    if h3_video:
+        # End each window at 2 + 5n and start at a chunk boundary so the learned phases stay aligned.
+        stride = max(1, window // H3_LATENTS_PER_CHUNK) * H3_LATENTS_PER_CHUNK
+        ends = range(2 + stride, frames, stride)
+    windows = []
+    previous_end = previous_output_end = 0
+    scale = 2 if settings.temporal else 1
+    for end in (*ends, frames):
+        first = max(0, previous_end - context)
+        if h3_video:
+            first -= first % H3_LATENTS_PER_CHUNK
+        target_start = scale * first
+        target_end = target_frame_count(end, settings.temporal, h3_video)
+        windows.append(TemporalWindow(slice(first, end), slice(target_start, target_end), previous_output_end - target_start))
+        previous_end, previous_output_end = end, target_end
+    return windows
 
 
 def hff_inputs(value: float | None, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
@@ -107,8 +144,9 @@ def hff_inputs(value: float | None, device: torch.device) -> tuple[torch.Tensor,
     returns:
         hff: [1], values: [0...1], hff_mask: [1], dtype: torch.bool, False = null embedding
     """
-    hff = torch.full((1,), 0.0 if value is None else float(value), device=device)
-    hff_mask = torch.full((1,), value is not None, dtype=torch.bool, device=device)
+    enabled = value is not None and value >= 0
+    hff = torch.full((1,), float(value) if enabled else 0.0, device=device)
+    hff_mask = torch.full((1,), enabled, dtype=torch.bool, device=device)
     return hff, hff_mask
 
 
@@ -136,10 +174,11 @@ def sample_flow(
     sigmas = shift_sigmas(torch.linspace(1.0, 0.0, settings.steps + 1, device=device), settings.shift)
     positive_hff, positive_mask = hff_inputs(settings.hff, device)
     negative_hff, negative_mask = hff_inputs(settings.negative_hff, device)
-    use_guidance = settings.guidance != 1.0
+    use_guidance = settings.guidance != 1.0 and not model.guided
+    guidance = torch.full((1,), float(settings.guidance), device=device) if model.guided else None
     for current_sigma, next_sigma in zip(sigmas[:-1], sigmas[1:]):
         sigma_batch = current_sigma.expand(1)
-        velocity = model(samples.to(dtype), sigma_batch, source, positive_hff, positive_mask).float()
+        velocity = model(samples.to(dtype), sigma_batch, source, positive_hff, positive_mask, guidance).float()
         on_pass()
         if use_guidance:
             negative_velocity = model(samples.to(dtype), sigma_batch, source, negative_hff, negative_mask).float()
@@ -189,10 +228,11 @@ def upscale_window(
     returns:
         latents: [1, C, T_hr, H_hr, W_hr], normalized, dtype: torch.float32
     """
-    sampler = sample_single_step if model.guided else sample_flow
+    single_step = model.guided and not isinstance(model, H3VideoUpscalerTransformer)
+    sampler = sample_single_step if single_step else sample_flow
     residual = sampler(model, latents_source, noise, settings, on_pass)
     latents = model.from_residual(residual, latents_source)
-    if not settings.spatial:
+    if isinstance(model, SteppeWanTransformer) and not settings.spatial:
         latents[:, :, 0] = latents_source[:, :, 0].float()
     return latents
 
@@ -207,8 +247,7 @@ def upscale_sample(
 ) -> torch.Tensor:
     """
     Whole clip at once or in temporal windows: window k covers new source frames [s, e) plus `temporal_context`
-    frames before them; only target frames of the new source frames are kept (target frame j <- source frame
-    ceil(j / 2) for temporal upscaling).
+    frames before them. Overlap is cropped in target coordinates using the VAE frame mapping.
 
     args:
         latents_source: [1, C, T_lr, H_lr, W_lr], normalized, padded to the window grid
@@ -216,28 +255,15 @@ def upscale_sample(
     returns:
         latents: [1, C, T_hr, H_hr, W_hr], normalized, dtype: torch.float32
     """
-    source_frames = latents_source.shape[2]
-    if count_temporal_windows(source_frames, settings) == 1:
+    windows = temporal_windows(latents_source.shape[2], settings, isinstance(model, H3VideoUpscalerTransformer))
+    if len(windows) == 1:
         return upscale_window(model, latents_source, noise, settings, on_pass)
-    window, context = settings.temporal_window, max(1, settings.temporal_context)
-
-    def target_index(source_index: int) -> int:
-        return 2 * source_index if settings.temporal else source_index
-
     pieces = []
-    for start in range(0, source_frames, window):
-        end = min(source_frames, start + window)
-        first = max(0, start - context)
-        target_first, target_last = target_index(first), target_index(end - 1)
+    for window in windows:
         upscaled = upscale_window(
-            model,
-            latents_source[:, :, first:end],
-            noise[:, :, target_first : target_last + 1],
-            settings,
-            on_pass,
+            model, latents_source[:, :, window.source], noise[:, :, window.target], settings, on_pass
         )
-        keep_from = 0 if start == 0 else target_index(start - 1) + 1 - target_first
-        pieces.append(upscaled[:, :, keep_from:])
+        pieces.append(upscaled[:, :, window.keep_from:])
     return torch.cat(pieces, dim=2)
 
 
@@ -271,12 +297,13 @@ def upscale_latents(
         settings = replace(
             settings, noise_scale=NOISE_SCALE_SPATIAL if settings.spatial else NOISE_SCALE_TEMPORAL
         )
+    h3_video = isinstance(model, H3VideoUpscalerTransformer)
     results = []
     for index in range(latents.shape[0]):
         normalized = latent_space.normalize(latents[index : index + 1].to(device))
-        target_size = target_size_of(tuple(normalized.shape[2:]), settings.spatial, settings.temporal)
+        target_size = target_size_of(tuple(normalized.shape[2:]), settings.spatial, settings.temporal, h3_video)
         padded = pad_to_window_grid(normalized, settings.spatial)
-        padded_target = target_size_of(tuple(padded.shape[2:]), settings.spatial, settings.temporal)
+        padded_target = target_size_of(tuple(padded.shape[2:]), settings.spatial, settings.temporal, h3_video)
         generator = torch.Generator().manual_seed(settings.seed + index)
         noise = torch.randn((1, padded.shape[1], *padded_target), generator=generator)
         noise = settings.noise_scale * noise.to(device)

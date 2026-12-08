@@ -1,7 +1,7 @@
 """
 Steppe: generative latent upscalers. 2x spatial and / or 2x temporal upscaling of VAE latents with a small
 generative model; the output is decoded directly by the VAE, no extra denoising pass of the base model.
-Latent spaces: Wan 2.1 VAE (images and videos) and FLUX.2 VAE (images), one model family each.
+Latent spaces: Wan 2.1 VAE (images and videos), FLUX.2 VAE (images) and MiniMax-H3 video VAE.
 Latent translators turn the latents of one VAE into the latents of another (MiniMax-H3-Image -> FLUX.2).
 
     from steppe import UpscaleSettings, load_upscaler
@@ -27,7 +27,7 @@ from .model import ModelInfo, SteppeUpscaler, load_upscaler, load_upscaler_file
 from .sampling import UpscaleSettings
 from .translation import SteppeTranslator, TranslateSettings, load_translator, load_translator_file
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 __all__ = [
     "CATALOG",

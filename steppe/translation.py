@@ -27,6 +27,7 @@ from . import catalog
 from .flux_transformer import WINDOW_SIZE, parse_config
 from .latent_spaces import LatentSpace, get_latent_space
 from .model import KIND_SINGLE_STEP, ModelInfo, find_released, parse_model_info, read_metadata, released_model_path
+from .sampling import hff_inputs
 from .translator_transformer import FLOAT32_BUFFERS, SCALE, SteppeFluxTranslator
 
 TranslatorNetwork = SteppeFluxTranslator
@@ -40,7 +41,7 @@ RECOMMENDED_SAMPLERS = {("h3_image", "flux_2"): (30, 2.0)}
 @dataclass(frozen=True)
 class TranslateSettings:
     """
-    hff: high frequency feature (sharpness, [0...1]) of the target image; None = null embedding (default, the
+    hff: high frequency feature (sharpness, [0...1]) of the target image; -1 or None = null embedding (default, the
         translators were benchmarked without hff).
     guidance: classifier free guidance scale for multi step models (positive hff vs negative hff), distilled
         guidance input for single step models; 1 = no guidance.
@@ -50,7 +51,7 @@ class TranslateSettings:
     noise_scale: initial noise temperature; None = 1.0.
     """
 
-    hff: float | None = None
+    hff: float | None = -1.0
     guidance: float = 1.0
     negative_hff: float | None = None
     steps: int | None = None
@@ -67,16 +68,6 @@ def shift_sigmas(sigmas: torch.Tensor, shift: float) -> torch.Tensor:
         shifted_sigmas: [...], values: [0...1], moved towards 1 for shift > 1 (SD3)
     """
     return shift * sigmas / (1.0 + (shift - 1.0) * sigmas)
-
-
-def hff_inputs(value: float | None, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
-    """
-    returns:
-        hff: [1], values: [0...1], hff_mask: [1], dtype: torch.bool, False = null embedding
-    """
-    hff = torch.full((1,), 0.0 if value is None else float(value), device=device)
-    hff_mask = torch.full((1,), value is not None, dtype=torch.bool, device=device)
-    return hff, hff_mask
 
 
 def count_model_passes(model: TranslatorNetwork, settings: TranslateSettings) -> int:

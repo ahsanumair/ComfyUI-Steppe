@@ -26,7 +26,7 @@ class LatentSpace:
     channels: int
     mean: tuple[float, ...]
     std: tuple[float, ...]
-    temporal_compression: int
+    temporal_compression: int | None
     patch_size: int = 1
     video: bool = True
     compatible_models: str = ""
@@ -149,7 +149,18 @@ MINIMAX_H3_IMAGE = LatentSpace(
     spatial_compression=16,
 )
 
-LATENT_SPACES: dict[str, LatentSpace] = {space.name: space for space in (WAN_2_1, FLUX_2, MINIMAX_H3_IMAGE)}
+MINIMAX_H3_VIDEO = LatentSpace(
+    name="h3_video",
+    display_name="MiniMax-H3 Video VAE",
+    channels=24,
+    mean=(),
+    std=(),
+    temporal_compression=None,  # 5 + 17n pixel frames map to 2 + 5n latents
+    compatible_models="MiniMax-H3 video models with the 24-channel video VAE",
+    spatial_compression=16,
+)
+
+LATENT_SPACES: dict[str, LatentSpace] = {space.name: space for space in (WAN_2_1, FLUX_2, MINIMAX_H3_IMAGE, MINIMAX_H3_VIDEO)}
 
 
 def get_latent_space(name: str) -> LatentSpace:

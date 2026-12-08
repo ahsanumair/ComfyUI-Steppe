@@ -1,7 +1,7 @@
 [project]
 name = "steppe"
-version = "1.3.0"
-description = "Steppe generative latent upscalers: 2x resolution and 2x frame rate in latent space for Wan 2.1 / Wan 2.2 14B / Qwen-Image and FLUX.2 / MOSS-Image latents, decoded directly by the VAE, no extra sampling pass. Experimental latent translator: MiniMax-H3-Image latents to FLUX.2 latents."
+version = "1.4.0"
+description = "Steppe generative latent upscalers: 2x resolution and 2x frame rate in latent space for Wan 2.1 / Wan 2.2 14B / Qwen-Image, FLUX.2 / MOSS-Image and MiniMax-H3 video latents, decoded directly by the VAE, no extra sampling pass. Experimental latent translator: MiniMax-H3-Image latents to FLUX.2 latents."
 license = { file = "LICENSE" }
 readme = "README.md"
 requires-python = ">=3.10"
@@ -21,6 +21,7 @@ standalone = ["torch>=2.5"]
 Repository = "https://github.com/TensorForger/ComfyUI-Steppe"
 Models = "https://huggingface.co/TensorForger/Steppe-Wan2.1"
 "Models FLUX.2" = "https://huggingface.co/TensorForger/Steppe-Flux.2"
+"Models H3 Video" = "https://huggingface.co/TensorForger/Steppe-H3-Video"
 "Models H3 to FLUX.2" = "https://huggingface.co/TensorForger/Steppe-H3-to-Flux.2"
 "Bug Tracker" = "https://github.com/TensorForger/ComfyUI-Steppe/issues"
 

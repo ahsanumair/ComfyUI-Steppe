@@ -2,7 +2,7 @@
 ComfyUI nodes of Steppe generative latent upscalers. Models live in models/latent_upscale_models; released models
 are listed even when missing and are downloaded from Hugging Face on first use.
 
-One loader lists the models of every supported VAE latent space (Wan 2.1, FLUX.2); the upscale nodes are shared
+One loader lists the models of every supported VAE latent space (Wan 2.1, FLUX.2, MiniMax-H3 video); the upscale nodes are shared
 and take their latent space from the loaded model. Latent translators (VAE A latents -> VAE B latents of the same
 image, e.g. MiniMax-H3-Image -> FLUX.2) follow the same pattern: one translator loader, shared translate nodes that
 take the source and target latent spaces from the loaded model. Compatibility rule for saved workflows: never
@@ -13,19 +13,19 @@ import logging
 import os
 from dataclasses import replace
 
-import torch
-
 import comfy.model_management
 import comfy.model_patcher
 import comfy.utils
 import folder_paths
+import torch
 
 from .steppe import catalog
 from .steppe.acceleration import compile_network
+from .steppe.h3_video_transformer import H3VideoUpscalerTransformer
 from .steppe.hff import compute_raw_immerkaer, quantile_normalize
 from .steppe.latent_spaces import LATENT_SPACES, LatentSpace
 from .steppe.model import SteppeUpscaler, load_upscaler_file, parse_model_info, read_metadata
-from .steppe.sampling import WINDOW_SIZE, UpscaleSettings, count_model_passes, count_temporal_windows, target_size_of
+from .steppe.sampling import WINDOW_SIZE, UpscaleSettings, count_model_passes, target_size_of, temporal_windows
 from .steppe.translation import SteppeTranslator, TranslateSettings, load_translator_file
 from .steppe.translation import count_model_passes as count_translator_passes
 from .steppe.wan_transformer import SteppeWanTransformer
@@ -46,14 +46,14 @@ HFF_TOOLTIP = (
     "Use 'Steppe Measure HFF' to take it from a reference image."
 )
 GUIDANCE_TOOLTIP = (
-    "1-step models: distilled guidance (trained on 1-3 for Wan 2.1, 1-2 for FLUX.2, no extra cost); "
+    "H3 distilled uses learned guidance at every step. 1-step models: distilled guidance (trained on 1-3 for Wan 2.1, 1-2 for FLUX.2, no extra cost); "
     "1 = off (default, safe and stable), 2 also works well. "
     "Base models: classifier free guidance between hff and negative hff (null by default). Wan 2.1: the hff effect "
     "is subtle, larger values (4-8) are needed for a visible change; FLUX.2 reacts much more strongly to hff. "
     "1 = off (2x faster)."
 )
-STEPS_TOOLTIP = "Base models only (1-step models ignore it). 0 = recommended: 20 for Wan 2.1, 30 for FLUX.2."
-SHIFT_TOOLTIP = "Base models: sigma shift of the sampling schedule. 0 = recommended: 4 for Wan 2.1, 2 for FLUX.2."
+STEPS_TOOLTIP = "0 = recommended steps: Wan base 20, FLUX.2 and H3 base 30, H3 distilled 4 (supports 1–4)."
+SHIFT_TOOLTIP = "0 = recommended shift: Wan base 4, FLUX.2 and H3 base 2, H3 distilled 1 (uniform steps)."
 TRANSLATOR_HFF_TOOLTIP = (
     "High frequency feature of the target image, [0...1]. -1 = no hff (default: the translators were trained and "
     "benchmarked for it, the source latent already defines the detail)."
@@ -69,7 +69,7 @@ COMPILE_TOOLTIP = (
     "seconds longer (compilation). Needs a working Triton install; falls back to normal mode if compilation fails."
 )
 TEMPORAL_TOOLTIP = (
-    "2x frame rate of videos: T -> 1 + 2 (T - 1) latent frames (4T - 3 -> 8T - 7 pixel frames). "
+    "2x frame rate. Wan: T → 2T − 1 latents. H3: T → 2T − 2 latents (22 → 39 or 39 → 73 pixel frames). "
     "Ignored for images and by image-only models (FLUX.2)."
 )
 
@@ -172,7 +172,7 @@ class SteppeLoadUpscaler:
     DESCRIPTION = (
         "Loads a Steppe latent upscaler. Pick a model for the VAE of your workflow: steppe_wan_2_1_* for the Wan 2.1 "
         "VAE (Wan 2.1, Wan 2.2 14B, Qwen-Image, Krea 2), steppe_flux_2_* for the FLUX.2 VAE (FLUX.2 [dev] / [klein], "
-        "MOSS-Image). Released models are downloaded from Hugging Face on first use."
+        "MOSS-Image), or steppe_h3_video_* for the MiniMax-H3 video VAE. Released models download from Hugging Face on first use."
     )
 
     @classmethod
@@ -185,12 +185,23 @@ class SteppeLoadUpscaler:
                 "model_name": (list_models(), {"tooltip": f"Missing released models are downloaded. {descriptions}"}),
                 "dtype": (["auto", *DTYPES], {"default": "auto", "tooltip": "auto = bfloat16 where supported."}),
                 "compile": ("BOOLEAN", {"default": False, "tooltip": COMPILE_TOOLTIP}),
-            }
+            },
+            "optional": {
+                "h3_tiling": (
+                    ["auto", "tiled", "full"],
+                    {"default": "auto", "tooltip": (
+                        "H3 video spatial tiling. Auto tiles large latent grids. Tiled forces the low-VRAM path. "
+                        "Full uses more VRAM. Each tile sees all frames in the current temporal window."
+                    )},
+                ),
+            },
         }
 
-    def load(self, model_name: str, dtype: str, compile: bool = False) -> tuple[SteppeModel]:
+    def load(self, model_name: str, dtype: str, compile: bool = False, h3_tiling: str = "auto") -> tuple[SteppeModel]:
         path = resolve_model_path(model_name)
         upscaler = load_upscaler_file(path, resolve_dtype(dtype))
+        if isinstance(upscaler.model, H3VideoUpscalerTransformer):
+            upscaler.model.tiling = h3_tiling
         if compile:
             compile_network(upscaler.model)
         entry = catalog.CATALOG_BY_FILE_NAME.get(model_name)
@@ -209,9 +220,10 @@ def estimate_memory(upscaler: SteppeUpscaler, samples_shape: tuple[int, ...], se
     source_frames, height, width = samples_shape[2:]
     patch = upscaler.latent_space.patch_size
     height, width = height * patch, width * patch
-    if settings.temporal_window > 0:
-        source_frames = min(source_frames, settings.temporal_window + settings.temporal_context)
-    frames, target_height, target_width = target_size_of((source_frames, height, width), settings.spatial, settings.temporal)
+    h3_video = isinstance(upscaler.model, H3VideoUpscalerTransformer)
+    windows = temporal_windows(source_frames, settings, h3_video)
+    source_frames = max(window.source.stop - window.source.start for window in windows)
+    frames, target_height, target_width = target_size_of((source_frames, height, width), settings.spatial, settings.temporal, h3_video)
     target_height += -target_height % WINDOW_SIZE
     target_width += -target_width % WINDOW_SIZE
     model = upscaler.model
@@ -265,6 +277,8 @@ def check_latent(upscaler: SteppeUpscaler, samples: torch.Tensor) -> None:
 def run_upscale(model: SteppeModel, latent: dict, settings: UpscaleSettings) -> tuple[dict]:
     upscaler = model.upscaler
     samples = latent["samples"]
+    if samples.is_nested:
+        raise ValueError("Connect the video output of Separate AV Latent to Steppe Upscale Latent")
     check_latent(upscaler, samples)
     frames = samples.shape[2] if samples.ndim == 5 else 1
     if settings.temporal and frames > 1 and not upscaler.supports_temporal:
@@ -278,7 +292,8 @@ def run_upscale(model: SteppeModel, latent: dict, settings: UpscaleSettings) -> 
     memory_required = estimate_memory(upscaler, tuple(layout_shape), settings)
     load_to_gpu(model.patcher, memory_required)
     device = model.patcher.load_device
-    total = samples.shape[0] * count_temporal_windows(frames, settings) * count_model_passes(upscaler.model, settings)
+    windows = temporal_windows(frames, settings, isinstance(upscaler.model, H3VideoUpscalerTransformer))
+    total = samples.shape[0] * len(windows) * count_model_passes(upscaler.model, settings)
     progress_bar = comfy.utils.ProgressBar(total)
 
     def on_pass() -> None:
@@ -308,7 +323,7 @@ def common_inputs() -> dict:
         "latent": ("LATENT",),
         "spatial": ("BOOLEAN", {"default": True, "tooltip": "2x height and width."}),
         "temporal": ("BOOLEAN", {"default": False, "tooltip": TEMPORAL_TOOLTIP}),
-        "hff": ("FLOAT", {"default": 0.9, "min": -1.0, "max": 1.0, "step": 0.01, "tooltip": HFF_TOOLTIP}),
+        "hff": ("FLOAT", {"default": -1.0, "min": -1.0, "max": 1.0, "step": 0.01, "tooltip": HFF_TOOLTIP}),
         "guidance": ("FLOAT", {"default": 1.0, "min": 1.0, "max": 30.0, "step": 0.1, "tooltip": GUIDANCE_TOOLTIP}),
         "steps": ("INT", {"default": 0, "min": 0, "max": 200, "tooltip": STEPS_TOOLTIP}),
         "seed": ("INT", {"default": 0, "min": 0, "max": 0xFFFFFFFFFFFFFFFF, "control_after_generate": True}),
@@ -320,7 +335,7 @@ class SteppeUpscaleLatent:
     RETURN_TYPES = ("LATENT",)
     FUNCTION = "upscale"
     DESCRIPTION = (
-        "2x latent upscaling (spatial) and / or 2x frame rate (temporal, Wan 2.1 models) with a Steppe model. "
+        "2x latent upscaling (spatial) and / or 2x frame rate (temporal, Wan 2.1 and H3 video models) with a Steppe model. "
         "The result is decoded directly with the VAE, no extra sampling pass needed."
     )
 
@@ -368,11 +383,11 @@ class SteppeUpscaleLatentAdvanced:
                 "shift": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 20.0, "step": 0.1, "tooltip": SHIFT_TOOLTIP}),
                 "noise_scale": (
                     "FLOAT",
-                    {"default": -1.0, "min": -1.0, "max": 2.0, "step": 0.01, "tooltip": "Initial noise temperature. -1 = trained default (1.0 with spatial, 0.8 temporal only)."},
+                    {"default": -1.0, "min": -1.0, "max": 2.0, "step": 0.01, "tooltip": "Initial noise temperature. -1 = trained default (1.0, or 0.8 for Wan temporal only)."},
                 ),
                 "temporal_window": (
                     "INT",
-                    {"default": 0, "min": 0, "max": 1024, "tooltip": "Source latent frames per window for long videos, 0 = whole clip. Memory is handled without windows too; windows keep long clips closer to the training length (up to 17 source frames)."},
+                    {"default": 0, "min": 0, "max": 1024, "tooltip": "Source latent frames per window for long videos, 0 = whole clip. H3 windows align to complete five-latent chunks."},
                 ),
                 "temporal_context": (
                     "INT",

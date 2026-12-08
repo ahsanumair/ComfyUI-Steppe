@@ -9,7 +9,10 @@
 > [![Open in Hugging Face Spaces](https://huggingface.co/datasets/huggingface/badges/resolve/main/open-in-hf-spaces-xl-dark.svg)](https://huggingface.co/spaces/TensorForger/Steppe)
 
 > [!NOTE]
-> ### 🆕 New in 1.3.0: low VRAM and speed update
+> ### New in 1.4.0 · MiniMax-H3 video
+> Upscale resolution, frame rate, or both using the base or four-step model. The loader downloads the selected weights on first use. [H3 video setup and example](#minimax-h3-video-in-140)
+
+> ### Low VRAM and speed improvements in 1.3.0
 > The networks now run in bands of rows, and Wan 2.1 videos stream through the network in chunks of frames: the same
 > result as before with a fraction of the memory, and a bit faster. A 2048 → 4096 upscale (FLUX.2 VAE, the second
 > step of the 4x example workflows) needs 0.7 GB instead of 4.6 GB, so it no longer spills into system memory on
@@ -34,7 +37,7 @@ base model, no hires fix, no prompt.
 - **2x frame rate** of videos (latent frame interpolation), also combined with 2x resolution.
 - **One step**: about 45 ms for a 1024 px image with the default model. Most of the time goes to the VAE decode.
 - **Sharpness control** through the high frequency feature (hff).
-- Works with latents of two VAEs (see [Supported models](#supported-models)), all in the same loader and upscale nodes.
+- Works with Wan 2.1, FLUX.2 and MiniMax-H3 video latents (see [Supported models](#supported-models)), all in the same loader and upscale nodes.
 - Experimental **latent translator**: MiniMax-H3-Image latents → FLUX.2 latents of the same image, decoded by a FLUX.2
   VAE (see [Latent translator](#latent-translator-experimental)).
 
@@ -50,9 +53,37 @@ Steppe models are trained per VAE: one model family serves every generative mode
 |---|---|---|---|
 | [Wan 2.1](https://huggingface.co/Wan-AI/Wan2.1-T2V-14B), [Wan 2.2 14B](https://huggingface.co/Wan-AI/Wan2.2-T2V-A14B), [Qwen-Image](https://huggingface.co/Qwen/Qwen-Image), [Qwen-Image-Edit](https://huggingface.co/Qwen/Qwen-Image-Edit), [Krea 2](https://huggingface.co/Comfy-Org/Krea-2) | Wan 2.1 VAE (`wan_2.1_vae`, `qwen_image_vae`) | [TensorForger/Steppe-Wan2.1](https://huggingface.co/TensorForger/Steppe-Wan2.1) | images and videos: 2x resolution, 2x frame rate |
 | [FLUX.2 [dev]](https://huggingface.co/black-forest-labs/FLUX.2-dev), [FLUX.2 [klein] 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) / [9B](https://huggingface.co/black-forest-labs/FLUX.2-klein-9B), [MOSS-Image](https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT) | FLUX.2 VAE (`flux2-vae`, `flux2-vae_small`) | [TensorForger/Steppe-Flux.2](https://huggingface.co/TensorForger/Steppe-Flux.2) | images: 2x resolution |
+| [MiniMax-H3 video](https://huggingface.co/MiniMaxAI/MiniMax-H3) | MiniMax-H3 video VAE (24 channels) | [TensorForger/Steppe-H3-Video](https://huggingface.co/TensorForger/Steppe-H3-Video) | videos: 2x resolution, 2x frame rate, or both |
 
-The model cards have the galleries, benchmarks and training details of each family. The nodes download the models on
-first use.
+The model cards include galleries, benchmarks and training details. The nodes download the selected weights on first use.
+
+### MiniMax-H3 video in 1.4.0
+
+Select `steppe_h3_video_259M_4step.safetensors` or `steppe_h3_video_259M_base.safetensors` in **Load Steppe Upscaler**.
+On first use, the loader downloads the selected file into `ComfyUI/models/latent_upscale_models/`. Connect the
+24-channel latents from the H3 **video** VAE to **Steppe Upscale Latent**, then decode with the same VAE.
+For MiniMax-H3 sampler output with audio, connect the video output of **Separate AV Latent**.
+
+Enable **spatial** to double height and width, **temporal** to double the playback frame rate, or both.
+When temporal is enabled, save at twice the input fps. H3 uses groups of 17 pixel frames. A 22-frame
+input produces 39 frames (7 → 12 latents), and a 39-frame input produces 73 (12 → 22 latents).
+
+Leave **steps** at 0 for the model default. The base uses 30 Euler steps at shift 2. The distilled model
+defaults to four uniform Euler steps and also supports one, two or three. The benchmark uses null HFF,
+guidance 1 and noise scale 1. Set HFF to `-1` for null conditioning.
+
+**Low VRAM.** Leave **h3_tiling** on **auto** in **Load Steppe Upscaler** to tile large latent grids.
+Choose **tiled** to force spatial tiling or **full** to run the whole grid on the accelerator. Each
+attention tile sees every frame in the current clip or temporal window. Large clips keep their intermediate
+features in system RAM, which saves VRAM and increases transfer time.
+
+| Four-step H3 video upscale | Full | Auto |
+|---|---:|---:|
+| 384 × 544, 124 frames → 768 × 1088, 243 frames | 6.34 GiB | 0.73 GiB |
+| Second spatial pass → 1536 × 2176, 243 frames | 22.47 GiB | 1.08 GiB |
+
+Peak PyTorch GPU allocation on an RTX 5090 with BF16 weights, batch one, and seeded test latents.
+The figures include the upscaler weights and sampler. VAE encoding and decoding are separate.
 
 ### Latent translator (experimental)
 
@@ -84,12 +115,12 @@ H3-Image latents), not MIT; see the model card. The nodes themselves stay MIT.
 
 The nodes download models into `ComfyUI/models/latent_upscale_models` on first use. You can also download them
 yourself from Hugging Face ([Wan 2.1](https://huggingface.co/TensorForger/Steppe-Wan2.1),
-[FLUX.2](https://huggingface.co/TensorForger/Steppe-Flux.2)) into that folder.
+[FLUX.2](https://huggingface.co/TensorForger/Steppe-Flux.2), [H3 video](https://huggingface.co/TensorForger/Steppe-H3-Video)) into that folder.
 
 ## Models
 
 Pick the models of the VAE your workflow uses: `steppe_wan_2_1_*` for the Wan 2.1 VAE, `steppe_flux_2_*` for the
-FLUX.2 VAE. A model of the wrong VAE stops with an error that names the right one.
+FLUX.2 VAE, and `steppe_h3_video_*` for the H3 video VAE. A model of the wrong VAE stops with an error that names the right one.
 
 | file | steps | size | use |
 |---|---|---|---|
@@ -99,6 +130,8 @@ FLUX.2 VAE. A model of the wrong VAE stops with an error that names the right on
 | `steppe_flux_2_200M_1step.safetensors` | 1 | 385 MB | FLUX.2 VAE **default**: the quality of the base model in one step |
 | `steppe_flux_2_200M_base.safetensors` | 1-200 (30) | 384 MB | most control and research: steps, CFG on hff; same quality as 1-step |
 | `steppe_flux_2_20M_1step.safetensors` | 1 | 40 MB | lite: very large outputs, real time (with a tiny decoder) |
+| `steppe_h3_video_259M_4step.safetensors` | 1–4 (4) | 520 MB | H3 video **default** for spatial and temporal upscaling |
+| `steppe_h3_video_259M_base.safetensors` | 1–200 (30) | 519 MB | H3 video base model, best benchmark quality |
 | `steppe_h3_to_flux_2_200M_1step.safetensors` | 1 | 385 MB | MiniMax-H3-Image → FLUX.2 translator **default** (Load Steppe Translator) |
 | `steppe_h3_to_flux_2_200M_base.safetensors` | 1-200 (30) | 384 MB | translator base model: best quality (patch FID 1.49), steps, CFG on hff |
 
@@ -109,7 +142,7 @@ The FLUX.2 models upscale images only (no `temporal`).
 | node | what it does |
 |---|---|
 | **Load Steppe Upscaler** | Loads a model and downloads released models if missing. `dtype`: auto (bfloat16 where supported) or float32. `compile`: `torch.compile` the network, about 20% faster after a few seconds of compilation on the first run and on new resolutions; needs Triton, falls back to normal mode otherwise. |
-| **Steppe Upscale Latent** | Upscales a `LATENT`: `spatial` 2x resolution, `temporal` 2x frame rate (Wan 2.1), `hff`, `guidance`, `steps` (base models only, 0 = recommended), `seed`. |
+| **Steppe Upscale Latent** | Upscales a `LATENT`: `spatial` 2x resolution, `temporal` 2x frame rate (Wan 2.1 and H3 video), `hff`, `guidance`, `steps` (0 = recommended), `seed`. |
 | **Steppe Upscale Latent (Advanced)** | Adds `negative_hff`, `shift`, `noise_scale` and temporal windows for long videos. |
 | **Steppe Measure HFF** | The hff value of an image, e.g. to match the sharpness of a reference. |
 | **Load Steppe Translator** | Loads a latent translator (`steppe_h3_to_flux_2_*`) and downloads released models if missing. `dtype` and `compile` as in the upscaler loader. |
@@ -125,6 +158,7 @@ In `example_workflows/` (also listed in ComfyUI's template browser under custom 
 - `krea_2_steppe_image_upscale_4x.json`: Krea 2 Turbo at 960x1280, two chained Steppe nodes, 3840x5120 output.
 - `wan_2.1_steppe_video_upscale_spatiotemporal.json`: Wan 2.1 T2V 1.3B at 640x512, 65 frames at 16 fps, Steppe 2x
   resolution and 2x frame rate: 1280x1024, 129 frames at 32 fps.
+- [h3_video_steppe_upscale_spatiotemporal.json](example_workflows/h3_video_steppe_upscale_spatiotemporal.json): MiniMax-H3 video at 384x544 and 16 fps, upscaled to 768x1088 and 32 fps with the four-step model.
 - `flux_2_klein_steppe_image_upscale_4x.json`: FLUX.2 [klein] 4B at 896x512, two chained Steppe nodes, 3584x2048
   output.
 - `moss_image_steppe_image_upscale_4x.json`: MOSS-Image at 960x1280, two chained Steppe nodes, 3840x5120 output.
@@ -134,8 +168,8 @@ Image Comparer of [rgthree-comfy](https://github.com/rgthree/rgthree-comfy).
 
 ### Parameters
 
-- **hff** (high frequency feature, `0...1`, default 0.9) is the target amount of fine detail and sharpness. `-1`
-  turns hff off and lets the model choose. The values are absolute: Steppe Measure HFF on a photo at the target
+- **hff** (high frequency feature, `0...1`, default `-1`) is the target amount of fine detail and sharpness. `-1`
+  selects null HFF. Wan and FLUX.2 also support explicit sharpness settings such as `0.9`. The values are absolute: Steppe Measure HFF on a photo at the target
   resolution gives a value that matches it.
 - **guidance**:
   - 1-step models: distilled guidance, trained on 1-3 (FLUX.2: 1-2). The default `1` turns it off and is safe and
@@ -144,9 +178,9 @@ Image Comparer of [rgthree-comfy](https://github.com/rgthree/rgthree-comfy).
     is subtle, so use 4-8 for a visible change; FLUX.2 reacts much more strongly to hff. Guidance above 1 costs two
     passes per step.
 - **steps** / **shift** (base models): `0` uses the recommended values, 20 steps / shift 4 for Wan 2.1 and 30 steps /
-  shift 2 for FLUX.2.
-- **temporal**: T latent frames become 1 + 2 (T - 1), i.e. 81 → 161 pixel frames for Wan. The first frame is kept.
-- **temporal_window** (Advanced): long videos run without windows, since memory is handled by chunking. Windows of
+  shift 2 for FLUX.2 and H3 video. The H3 distilled model uses 4 steps / shift 1.
+- **temporal**: for Wan, T latent frames become 1 + 2 (T - 1), i.e. 81 → 161 pixel frames. H3 video maps T to 2T − 2.
+- **temporal_window** (Advanced): 0 processes the whole clip. H3 aligns windows to five-latent chunks. Windows of
   about 8-16 source latent frames keep each piece close to the training clip length.
 
 ### Tips
@@ -159,7 +193,7 @@ Image Comparer of [rgthree-comfy](https://github.com/rgthree/rgthree-comfy).
 - **Decoding large outputs**: use `VAE Decode (Tiled)` for 2048 px images and upscaled videos.
 - **Video**: 81 frames at 480x832 → 960x1664 at 2x frame rate takes 3.2 s and 1.8 GB peak VRAM with the 1-step model
   (RTX 5090), plus the VAE decode.
-- **Low VRAM**: the networks run in bands of rows and long videos in chunks of frames, with the same result as in
+- **Low VRAM**: the Wan and FLUX.2 networks run in bands of rows and long videos in chunks of frames, with the same result as in
   one piece. A 4096 px output (2048 → 4096) needs about 1.2 GB VRAM with the 200M models (weights included), an
   8192 px output about 2.6 GB. The VAE decode needs much more: use `VAE Decode (Tiled)`.
 - **Not supported**: the Wan 2.2 5B (TI2V) VAE (48 channels), and FLUX.1, SD3 and SDXL latents. 16 channel FLUX.1 /
@@ -169,9 +203,10 @@ Image Comparer of [rgthree-comfy](https://github.com/rgthree/rgthree-comfy).
 
 Latent upscalers made for hires fix only stretch the latent, so the base model has to denoise it again at the high
 resolution. Steppe is a generative model itself: a window transformer on the full resolution latent grid generates
-the missing detail with rectified flow, distilled to one step. Details on the model cards:
+the missing detail with rectified flow. The distilled Wan and FLUX.2 models use one step, and the distilled H3 video model defaults to four. Details on the model cards:
 [Wan 2.1](https://huggingface.co/TensorForger/Steppe-Wan2.1#how-it-works),
-[FLUX.2](https://huggingface.co/TensorForger/Steppe-Flux.2#how-it-works).
+[FLUX.2](https://huggingface.co/TensorForger/Steppe-Flux.2#how-it-works),
+[MiniMax-H3 video](https://huggingface.co/TensorForger/Steppe-H3-Video#how-it-works).
 
 ## Benchmark
 
@@ -231,3 +266,4 @@ FLUX.2 VAE (Apache-2.0, Black Forest Labs); see `NOTICE`.
 The H3 → FLUX.2 translator models (downloaded from
 [Steppe-H3-to-Flux.2](https://huggingface.co/TensorForger/Steppe-H3-to-Flux.2), not part of this repository) are
 distributed under the MiniMax-H3-Image Community License Agreement.
+The H3 video upscaler weights use the [MiniMax H3 Community License Agreement](https://huggingface.co/TensorForger/Steppe-H3-Video/blob/main/LICENSE).

@@ -87,6 +87,22 @@ CATALOG: tuple[CatalogEntry, ...] = (
         description="FLUX.2 lite: single step, 10x smaller; very large outputs, real time use (with a tiny decoder).",
     ),
     CatalogEntry(
+        file_name="steppe_h3_video_259M_4step.safetensors",
+        repository="TensorForger/Steppe-H3-Video",
+        latent_space="h3_video",
+        kind="multistep_student",
+        version="1.0",
+        description="MiniMax-H3 video default. Four distilled Euler steps for spatial and temporal upscaling.",
+    ),
+    CatalogEntry(
+        file_name="steppe_h3_video_259M_base.safetensors",
+        repository="TensorForger/Steppe-H3-Video",
+        latent_space="h3_video",
+        kind="flow",
+        version="1.0",
+        description="MiniMax-H3 video base model. 30 Euler steps by default for spatial and temporal upscaling.",
+    ),
+    CatalogEntry(
         file_name="steppe_h3_to_flux_2_200M_1step.safetensors",
         repository="TensorForger/Steppe-H3-to-Flux.2",
         latent_space="flux_2",
